@@ -231,6 +231,7 @@ describe("providerFactory", () => {
       customSectorAliasesJson: "{}",
       customCategoryTemplatesJson: "[]",
       memoryEnabled: true,
+      reuseUnchanged: true,
       memoryAutoMirrorEnabled: true,
       memoryCustomExportDir: "",
       memoryInjectTopK: 6,

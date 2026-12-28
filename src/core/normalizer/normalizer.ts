@@ -601,7 +601,8 @@ function sanitizeTagSegment(segment: string): string {
 }
 
 export function buildReportTags(
-  meta: ReportMetadata,
+  meta: Pick<ReportMetadata, "category" | "subtype" | "market" | "rating" | "institution" |
+    "sector" | "entity" | "ticker" | "status">,
   templates?: readonly CategoryTemplate[],
 ): {
   managedTags: string[];

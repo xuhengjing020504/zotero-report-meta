@@ -8,6 +8,7 @@ import { InMemoryReportMemoryRepository } from "../../src/core/memory/inMemoryRe
 import { parseExtraReportFields } from "../../src/core/schema/extraCodec";
 import type { FetchLike, PdfPageImage, PluginSettings, ReportCategory } from "../../src/core/types";
 import { ReportItemWriter } from "../../src/zotero/itemWriter";
+import { RecognitionController } from "../../src/zotero/recognitionController";
 import { computeSha256Hex, extractAttachmentPdfData } from "../../src/zotero/pdfExtractor";
 import { MemoryMirrorWriter } from "../../src/zotero/storage/memoryMirrorFs";
 import { DEFAULT_SETTINGS, PREFS_PREFIX } from "../../src/zotero/storage/prefs";
@@ -413,6 +414,124 @@ describe("Zotero Report Meta end-to-end integration flow", () => {
     vi.unstubAllGlobals();
   });
 
+  function cacheFixture() {
+    const env = createIntegrationHost();
+    const memoryRepo = new InMemoryReportMemoryRepository();
+    const progress = createMockProgress();
+    const settings: PluginSettings = {
+      ...DEFAULT_SETTINGS, memoryAutoMirrorEnabled: false, recognitionMode: "text-only",
+      textBaseUrl: "https://mock-llm.local/v1", textModel: "model-1", textApiKey: "test-secret",
+      requestIntervalMs: 0, renameMode: "off",
+    };
+    const attachment = createMockItem({
+      id: 992, itemType: "attachment", isAttachment: true, isPDF: true, attachmentFilename: "test.pdf",
+    });
+    env.items.set(992, attachment);
+    const response = {
+      category: "sellside_cn", subtype: "morning_note", title: "晨报（12-25）", shortTitle: "晨报",
+      institution: "CITIC Securities", date: "2026/12/25", sector: "Old Sector", authors: [],
+      language: "zh-CN", abstractNote: "原始摘要", confidence: 0.97,
+    };
+    const fetchImpl = vi.fn(async () => openAiJsonResponse(response));
+    const file = { filename: "test.pdf", textSnippet: "晨报".repeat(90), fileHash: "a".repeat(64) };
+    const extractPdfData = vi.fn(async () => file);
+    const controller = new RecognitionController({
+      getSettings: () => settings, itemWriter: env.itemWriter, memoryRepo, progress, fetchImpl, extractPdfData,
+      getItemById: async id => env.items.get(id) ?? false, logError: env.host.logError,
+    });
+    return { controller, env, attachment, settings, response, fetchImpl, progress, memoryRepo, file, extractPdfData };
+  }
+
+  test("skips only identical successful extractions and honors refresh, PDF changes and model settings", async () => {
+    const { controller, env, attachment, settings, fetchImpl, progress, memoryRepo, file } = cacheFixture();
+    const recognize = () => controller.recognizeItems([attachment]);
+    await recognize();
+    const parent = env.items.get(attachment.parentItemID as number)!;
+    expect(parent.getField("title")).toBe("中信证券晨报 12-25");
+    const original = await memoryRepo.getLatestExtractionForItem(parent.key);
+    expect(original?.cacheKey).toMatch(/^[a-f0-9]{64}$/);
+    expect(JSON.stringify(original)).not.toContain("test-secret");
+    file.filename = "renamed.pdf";
+    settings.titleRulesJson = "[]";
+    settings.textApiKey = "rotated";
+    parent.setField("title", "人工修改");
+    await recognize();
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(progress.complete).toHaveBeenLastCalledWith(expect.objectContaining({ skipped: 1 }));
+    expect(parent.getField("title")).toBe("人工修改");
+    expect(await memoryRepo.getRecentExtractions()).toHaveLength(1);
+    file.fileHash = "b".repeat(64);
+    await recognize();
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    settings.textModel = "model-2";
+    await recognize();
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
+    await controller.recognizeItems([attachment], { forceReport: true });
+    expect(fetchImpl).toHaveBeenCalledTimes(4);
+    settings.reuseUnchanged = false;
+    await recognize();
+    expect(fetchImpl).toHaveBeenCalledTimes(5);
+    settings.memoryEnabled = false;
+    settings.reuseUnchanged = true;
+    await recognize();
+    expect(fetchImpl).toHaveBeenCalledTimes(6);
+    expect(await memoryRepo.getRecentExtractions()).toHaveLength(5);
+  });
+
+  test("replays old raw data locally, preserving locks and leaving changed PDFs alone", async () => {
+    const { controller, env, attachment, settings, fetchImpl, memoryRepo, file, extractPdfData, progress } = cacheFixture();
+    await controller.recognizeItems([attachment]);
+    const parent = env.items.get(attachment.parentItemID as number)!;
+    const original = await memoryRepo.getLatestExtractionForItem(parent.key);
+    await memoryRepo.recordExtraction({
+      ...original!, cacheKey: undefined, displayJson: undefined, normalizedJson: original!.displayJson!,
+    });
+    settings.customSectorAliasesJson = '{"Old Sector":"新行业"}';
+    settings.customInstitutionAliasesJson = '{"CITIC Securities":"中信研究"}';
+    settings.titleRulesJson = JSON.stringify([{
+      match: { title: "晨报（12-25）" }, template: "{institution}晨报 · {date}",
+    }]);
+    parent.setField("abstractNote", "人工摘要");
+    const replay = () => controller.applyNamingRules([attachment], new AbortController().signal, true);
+    await replay();
+    expect(parent.getField("title")).toBe("中信研究晨报 · 2026-12-25");
+    expect(parent.getField("abstractNote")).toBe("人工摘要");
+    expect(parent.getTags().map(t => t.tag)).toContain("行业/新行业");
+    expect(parseExtraReportFields(parent.getField("extra")).sector).toBe("新行业");
+    parent.setField("title", "保留此标题");
+    await env.itemWriter.updateExtraFieldsFromPane(parent, { lockedFields: ["title", "sector"] });
+    settings.titleRulesJson = "[]";
+    settings.customSectorAliasesJson = "{}";
+    await replay();
+    expect(parent.getField("title")).toBe("保留此标题");
+    expect(parseExtraReportFields(parent.getField("extra")).sector).toBe("新行业");
+    file.fileHash = "b".repeat(64);
+    settings.customInstitutionAliasesJson = "{}";
+    await replay();
+    expect(parent.getField("institution")).toBe("中信研究");
+    expect(progress.showNamingSummary).toHaveBeenLastCalledWith({ changed: 0, unchanged: 0, failed: 0 }, 1);
+    await env.itemWriter.toggleLock(parent);
+    await replay();
+    await controller.recognizeItems([attachment]);
+    expect(extractPdfData).toHaveBeenCalledTimes(4);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(await memoryRepo.getRecentExtractions()).toHaveLength(2);
+  });
+
+  test("needs-review results, invalid history and forced categories never block a new request", async () => {
+    const { controller, env, attachment, response, fetchImpl, memoryRepo } = cacheFixture();
+    response.confidence = 0.25;
+    await controller.recognizeItems([attachment]);
+    response.confidence = 0.96;
+    await controller.recognizeItems([attachment]);
+    const parent = env.items.get(attachment.parentItemID as number)!;
+    const record = await memoryRepo.getLatestExtractionForItem(parent.key);
+    await memoryRepo.recordExtraction({ ...record!, rawLlmJson: "corrupt" });
+    await controller.recognizeItems([attachment]);
+    await controller.recognizeItems([attachment], { targetCategory: "sellside_cn" });
+    expect(fetchImpl).toHaveBeenCalledTimes(4);
+  });
+
   test("uses the final title for Zotero and memory, then reapplies edited rules locally without an API request", async () => {
     const env = createIntegrationHost({ memoryAutoMirrorEnabled: false, recognitionMode: "text-only" });
     const memoryRepo = new InMemoryReportMemoryRepository();
@@ -452,7 +571,8 @@ describe("Zotero Report Meta end-to-end integration flow", () => {
     expect(attachment.getField("title")).toBe("PDF");
     const record = await memoryRepo.getLatestExtractionForItem(parent.key);
     expect(record?.rawLlmJson).toContain("晨报（12-25）");
-    expect(JSON.parse(record!.normalizedJson)).toMatchObject({ title: "中信证券晨报 12-25", subtype: "morning_note" });
+    expect(JSON.parse(record!.normalizedJson)).toMatchObject({ title: "晨报（12-25）", subtype: "morning_note" });
+    expect(JSON.parse(record!.displayJson!)).toMatchObject({ title: "中信证券晨报 12-25", subtype: "morning_note" });
 
     env.prefsMap.set(`${PREFS_PREFIX}.titleRulesJson`, JSON.stringify([
       { match: { subtype: "morning_note" }, template: "{institution}晨报（{date}）" },

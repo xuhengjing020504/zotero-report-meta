@@ -35,6 +35,7 @@ function makeSettings(overrides?: Partial<PluginSettings>): PluginSettings {
     customSectorAliasesJson: "{}",
     customCategoryTemplatesJson: "[]",
     memoryEnabled: true,
+    reuseUnchanged: true,
     memoryAutoMirrorEnabled: true,
     memoryCustomExportDir: "",
     memoryInjectTopK: 6,

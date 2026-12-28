@@ -65,6 +65,7 @@ const BOOLEAN_FIELDS = [
   ["autoNormalizeEntities", "#zrm-pref-auto-normalize"],
   ["autoTaggingEnabled", "#zrm-pref-auto-tags"],
   ["memoryEnabled", "#zrm-pref-memory-enabled"],
+  ["reuseUnchanged", "#zrm-pref-reuse-unchanged"],
   ["memoryAutoMirrorEnabled", "#zrm-pref-memory-auto-mirror"],
 ] as const;
 

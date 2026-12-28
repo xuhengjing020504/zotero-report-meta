@@ -152,12 +152,15 @@ export class ProgressController {
     session.window.startCloseTimer(COMPLETE_CLOSE_MS, true);
   }
 
-  showNamingSummary(counts: { changed: number; unchanged: number; failed: number }): void {
+  showNamingSummary(counts: { changed: number; unchanged: number; failed: number }, unavailable?: number): void {
     if (this.session && !this.session.finished) return;
+    const summary = this.message("naming-summary",
+      `Updated ${counts.changed}, unchanged ${counts.unchanged}, failed ${counts.failed}`, counts);
     this.start(
-      this.message("naming", "Report and PDF naming"),
-      this.message("naming-summary",
-        `Updated ${counts.changed}, unchanged ${counts.unchanged}, failed ${counts.failed}`, counts),
+      unavailable === undefined ? this.message("naming", "Report and PDF naming")
+        : this.message("replay", "Reapply local rules"),
+      unavailable ? summary + " · " + this.message("replay-skip",
+        `Skipped ${unavailable} locked items or items without matching history`, { unavailable }) : summary,
     );
     if (!this.session) return;
     this.session.finished = true;

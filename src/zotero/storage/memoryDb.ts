@@ -41,6 +41,8 @@ interface ExtractionRow {
   l1_hints_json: string;
   raw_llm_json: string;
   normalized_json: string;
+  display_json?: string | null;
+  cache_key?: string | null;
   suggestions_json: string;
   created_at: string;
 }
@@ -117,6 +119,8 @@ const SCHEMA_STATEMENTS = [
     l1_hints_json TEXT NOT NULL,
     raw_llm_json TEXT NOT NULL,
     normalized_json TEXT NOT NULL,
+    display_json TEXT,
+    cache_key TEXT,
     suggestions_json TEXT NOT NULL,
     created_at TEXT NOT NULL
   )`,
@@ -174,6 +178,8 @@ function mapExtractionRow(row: ExtractionRow): ExtractionMemoryRecord {
     l1HintsJson: row.l1_hints_json,
     rawLlmJson: row.raw_llm_json,
     normalizedJson: row.normalized_json,
+    ...(row.display_json ? { displayJson: row.display_json } : {}),
+    ...(row.cache_key ? { cacheKey: row.cache_key } : {}),
     suggestionsJson: row.suggestions_json,
     createdAt: row.created_at,
   };
@@ -228,8 +234,8 @@ export class ReportMetaDatabase implements MemoryRepository {
         `INSERT INTO extraction_memories (
           item_key, file_sha256, filename, category, subtype, institution,
           confidence, method, status, l1_hints_json, raw_llm_json,
-          normalized_json, suggestions_json, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          normalized_json, suggestions_json, created_at, display_json, cache_key
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           record.itemKey,
           record.fileSha256 ?? null,
@@ -245,6 +251,8 @@ export class ReportMetaDatabase implements MemoryRepository {
           record.normalizedJson,
           record.suggestionsJson,
           record.createdAt,
+          record.displayJson ?? null,
+          record.cacheKey ?? null,
         ],
       );
       const idVal = await db.valueQueryAsync("SELECT last_insert_rowid()");
@@ -257,7 +265,7 @@ export class ReportMetaDatabase implements MemoryRepository {
       const rows = await db.queryAsync(
         `SELECT id, item_key, file_sha256, filename, category, subtype, institution,
           confidence, method, status, l1_hints_json, raw_llm_json, normalized_json,
-          suggestions_json, created_at
+          suggestions_json, created_at, display_json, cache_key
         FROM extraction_memories
         ORDER BY id DESC
         LIMIT ?`,
@@ -272,7 +280,7 @@ export class ReportMetaDatabase implements MemoryRepository {
       const row = await db.rowQueryAsync(
         `SELECT id, item_key, file_sha256, filename, category, subtype, institution,
           confidence, method, status, l1_hints_json, raw_llm_json, normalized_json,
-          suggestions_json, created_at
+          suggestions_json, created_at, display_json, cache_key
         FROM extraction_memories
         WHERE item_key = ?
         ORDER BY id DESC
@@ -633,6 +641,13 @@ export class ReportMetaDatabase implements MemoryRepository {
     if (!this.initialized) {
       for (const statement of SCHEMA_STATEMENTS) {
         await this.db.queryAsync(statement);
+      }
+      // Existing 0.1.x databases keep their extraction history. Legacy rows have no cache key.
+      const columns = await this.db.queryAsync("PRAGMA table_info(extraction_memories)") as { name: string }[];
+      for (const column of ["display_json", "cache_key"]) {
+        if (!columns.some(row => row.name === column)) {
+          await this.db.queryAsync(`ALTER TABLE extraction_memories ADD COLUMN ${column} TEXT`);
+        }
       }
       this.initialized = true;
     }

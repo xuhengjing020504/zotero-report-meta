@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { PluginSettings, RecognitionResult, ReportMetadata } from "../../src/core/types";
 import { ReportItemWriter } from "../../src/zotero/itemWriter";
+import { parseExtraReportFields } from "../../src/core/schema/extraCodec";
 import { DEFAULT_SETTINGS } from "../../src/zotero/storage/prefs";
 
 interface MockItemState {
@@ -248,6 +249,50 @@ describe("ReportItemWriter", () => {
     expect(parent.getField("title")).toBe(makeMetadata().title);
     expect(setAutoAttachmentTitle).not.toHaveBeenCalled();
     expect(writer.inFlightWrites.size).toBe(0);
+  });
+
+  test("protected native, blank, structured and custom fields survive forced and failed writes", async () => {
+    const { writer, parent, attachment } = nativeFixture("download");
+    parent._state.fields.title = "人工题名";
+    parent._state.fields.extra += "\nReport-Field-speaker: 张总\nReport-Entity: 人工标的";
+    parent._state.creators = [{ lastName: "原作者" }];
+    const lockedFields = ["title", "date", "institution", "authors", "rating", "entity", "custom:speaker"];
+    await writer.updateExtraFieldsFromPane(parent, { lockedFields });
+    const extracted = makeMetadata({
+      title: "晨报", institution: "模型机构", date: "2025-10-15",
+      customFields: { speaker: "李总", channel: "电话" },
+    });
+    const result = await writer.applyRecognitionResult(attachment, {
+      outcome: "recognized", metadata: extracted, normalizedMetadata: extracted,
+    }, { ...DEFAULT_SETTINGS, renameMode: "template", renameTemplate: "{institution}-{title}-{entity}" },
+    { forceOverwrite: true });
+    expect(parent._state.fields).toMatchObject({ title: "人工题名", institution: "中信证券", date: "2026/12/25" });
+    expect(parent._state.creators).toEqual([{ lastName: "原作者" }]);
+    expect(result.displayMetadata?.rating).toBeUndefined();
+    expect(attachment.attachmentFilename).toBe("中信证券-人工题名-人工标的.pdf");
+    expect(parent.getTags().map(t => t.tag)).toContain("机构/中信证券");
+    expect(parent.getTags().map(t => t.tag)).not.toContain("研报/评级/买入");
+    expect(extracted.institution).toBe("模型机构");
+    await writer.applyRecognitionResult(attachment, { outcome: "failed", metadata: extracted }, DEFAULT_SETTINGS);
+    const extra = parseExtraReportFields(parent.getField("extra"));
+    expect(extra).toMatchObject({
+      lockedFields, entity: "人工标的", customFields: { speaker: "张总", channel: "电话" }, status: "failed",
+    });
+    expect(extra.rating).toBeUndefined();
+    await writer.updateExtraFieldsFromPane(parent, { lockedFields: [] });
+    expect(parent.getField("extra")).not.toContain("Report-Locked-Fields");
+  });
+
+  test("uses locked institution and date when calculating an unlocked title", async () => {
+    const { writer, parent, attachment } = nativeFixture("download");
+    await writer.updateExtraFieldsFromPane(parent, { lockedFields: ["date", "institution"] });
+    const normalizedMetadata = makeMetadata({ title: "晨报", institution: "华泰证券" });
+    await writer.applyRecognitionResult(attachment, {
+      outcome: "recognized", normalizedMetadata,
+      metadata: { ...normalizedMetadata, title: "华泰证券晨报 10-25" },
+    }, DEFAULT_SETTINGS);
+    expect(parent.getField("title")).toBe("中信证券晨报 12-25");
+    expect(attachment.attachmentFilename).toBe("张三 - 中信证券晨报 12-25.pdf");
   });
 
   test("creates parent report item for standalone PDF, maps CJK/Western creators, tags, and renames", async () => {

@@ -6,6 +6,9 @@ function startup(data) {
     if (typeof AbortController === "undefined") {
       Components.utils.importGlobalProperties(["AbortController"]);
     }
+    if (typeof TextEncoder === "undefined") {
+      Components.utils.importGlobalProperties(["TextEncoder"]);
+    }
     Services.scriptloader.loadSubScriptWithOptions(
       `${data.rootURI}content/scripts/__addonRef__.js`,
       {

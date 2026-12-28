@@ -57,6 +57,7 @@ Fields not natively supported by Zotero's `report` item type are serialized in t
 | `ExtraReportFields` property | `Extra` Line Key | Type / Example |
 | --- | --- | --- |
 | `schemaVersion` | `Report-Schema` | `1` |
+| `lockedFields` | `Report-Locked-Fields` | `title, institution, rating, custom:speaker` |
 | `category` | `Report-Category` | `sellside_cn` |
 | `subtype` | `Report-Subtype` | `company_initiation` |
 | `entity` | `Report-Entity` | `宁德时代` or `NVIDIA` |
@@ -125,7 +126,7 @@ When `autoNormalizeEntities` is `true`:
 
 ### Title rules
 
-`titleRulesJson` is an ordered JSON array in **Settings → Report Metadata → Post-Processing & File Naming**. Rules run locally after selection of the final LLM or VLM response and field normalization. The original model response stays in extraction memory when enabled. The formatted title goes into normalized memory, the parent item and the input to filename generation.
+`titleRulesJson` is an ordered JSON array in **Settings → Report Metadata → Post-Processing & File Naming**. Rules run locally after selection of the final LLM or VLM response and field normalization. With memory enabled, the extraction record keeps the raw response and normalized fields separately from the formatted metadata used for the parent and the PDF filename.
 
 ```json
 [
@@ -213,7 +214,7 @@ Built-in presets include `expert_call` (专家访谈/调研纪要: `speaker`, `c
 
 ---
 
-## 8. Companion SQLite Memory Sub-Tables & Markdown/JSON Mirror (`v0.3+`)
+## 8. Companion SQLite Memory Sub-Tables & Markdown/JSON Mirror
 
 To let AI learn from past extractions and user corrections without modifying Zotero's core `zotero.sqlite`, the plugin maintains a companion database (`Zotero.DBConnection("report-meta")` → `report-meta.sqlite`) with 5 tables:
 
@@ -222,6 +223,16 @@ To let AI learn from past extractions and user corrections without modifying Zot
 3. `user_corrections`: field-level diffs captured whenever a user edits metadata in the right-hand item pane.
 4. `memory_notes`: distilled extraction rules (`global` / `category` / `institution`) and negative `rejected_proposal` guards; Top-K active rules are injected into extraction prompts.
 5. `template_proposals`: structural template/alias evolution proposals (`add_category`, `add_field`, `add_subtype`, `add_institution_alias`, `add_sector_alias`, `refine_prompt`) requiring user approval before modifying active templates.
+
+### Extraction snapshots and replay (0.2 beta)
+
+`extraction_memories.raw_llm_json` holds the original provider response. `l1_hints_json` stores the filename and text hints used during validation. New rows use `normalized_json` for validated fields before display rules and `display_json` for the metadata supplied to the writer after field protection and formatting. These are snapshots of the original run. Local processing does not append extraction history or record another copy of model evidence.
+
+The database adds nullable `display_json` and `cache_key` columns on first use. Older rows retain their original data, including any title formatting in `normalized_json`. Explicit replay parses `raw_llm_json` with the same parser and validator as live extraction. It requires matching SHA-256 values in the report Extra, the extraction record and the current PDF. Replay updates title, short title, institution, sector, rating, managed tags and attachment naming. It never sends a request to a provider.
+
+With `memoryEnabled` and `reuseUnchanged` enabled, regular recognition may skip an already completed item. The latest successful record must match the parent, library, attachment, PDF hash, extraction version, model configuration, mode, confidence threshold, category templates and injected instructions. A cache hit avoids PDF text extraction, network calls and item writes. It still reads the local file to check its hash. API keys and local naming or alias rules are excluded from the cache key. A model change, invalid record, missing hash, review status or explicit re-extraction prevents a hit. Use either local command to apply changed naming rules.
+
+**Protected fields** live in `Report-Locked-Fields` independently of memory. Supported fields include title, short title, date, institution, authors, abstract, series, report number, category, subtype, built-in structured fields and `custom:<slug>`. Hand edits remain possible. Recognition uses the protected values when generating dependent titles, labels and filenames. A native field lock also prevents a change of Zotero item type from dropping that field.
 
 ### Readable Mirror Files
 

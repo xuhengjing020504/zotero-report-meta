@@ -332,8 +332,8 @@ export class ZoteroReportMetaAddon {
             });
           }
         },
-        onApplyNamingRules: async items => {
-          if (!signal.aborted) await controller.applyNamingRules(items, signal);
+        onApplyNamingRules: async (items, replay) => {
+          if (!signal.aborted) await controller.applyNamingRules(items, signal, replay);
         },
         onToggleLockItems: async items => {
           if (!signal.aborted) {

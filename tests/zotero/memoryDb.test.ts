@@ -1,3 +1,4 @@
+import { DatabaseSync } from "node:sqlite";
 import { describe, expect, test, vi } from "vitest";
 import { ReportMetaDatabase } from "../../src/zotero/storage/memoryDb";
 import type { DBConnectionLike } from "../../src/zotero/storage/memoryDb";
@@ -42,6 +43,8 @@ function createMockDbConnection(): {
           normalized_json: params[11],
           suggestions_json: params[12],
           created_at: params[13],
+          display_json: params[14],
+          cache_key: params[15],
         });
       } else if (upper.startsWith("SELECT") && upper.includes("FROM EXTRACTION_MEMORIES")) {
         return [...extractions].reverse();
@@ -162,6 +165,43 @@ function createMockDbConnection(): {
 }
 
 describe("ReportMetaDatabase & MemoryMirrorWriter", () => {
+  test("upgrades the SQLite 0.1.x table twice without losing history and saves distinct snapshots", async () => {
+    const sqlite = new DatabaseSync(":memory:");
+    sqlite.exec(`CREATE TABLE extraction_memories (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, item_key TEXT, file_sha256 TEXT, filename TEXT,
+      category TEXT, subtype TEXT, institution TEXT, confidence REAL, method TEXT, status TEXT,
+      l1_hints_json TEXT, raw_llm_json TEXT, normalized_json TEXT, suggestions_json TEXT, created_at TEXT);
+      INSERT INTO extraction_memories (item_key, filename, raw_llm_json) VALUES ('old', 'old.pdf', '{"title":"晨报"}');`);
+    const connection: DBConnectionLike = {
+      queryAsync: async (sql, params = []) => sqlite.prepare(sql).all(...params),
+      rowQueryAsync: async (sql, params = []) => sqlite.prepare(sql).get(...params),
+      valueQueryAsync: async (sql, params = []) => Object.values(sqlite.prepare(sql).get(...params) ?? {})[0],
+      closeDatabase: async () => undefined,
+    };
+    try {
+      const db = new ReportMetaDatabase(connection);
+      await db.initialize();
+      await db.close();
+      await db.initialize();
+      const old = await db.getLatestExtractionForItem("old");
+      expect(old?.rawLlmJson).toBe('{"title":"晨报"}');
+      expect(old?.cacheKey).toBeUndefined();
+      const record = {
+        itemKey: "new", fileSha256: "1234", filename: "file.pdf", category: "sellside_cn",
+        subtype: "morning_note", institution: "中信证券", confidence: 0.99,
+        method: "text-llm" as const, status: "ok" as const,
+        l1HintsJson: "{}", rawLlmJson: '{"title":"晨报.pdf"}', normalizedJson: '{"title":"晨报"}',
+        displayJson: '{"title":"中信证券晨报 12-25"}', cacheKey: "abc123", suggestionsJson: "[]",
+        createdAt: "2026-12-25",
+      };
+      const id = await db.recordExtraction(record);
+      expect(await db.getLatestExtractionForItem("new")).toEqual({ id, ...record });
+      expect((await db.getRecentExtractions())[0]).toEqual({ id, ...record });
+    } finally {
+      sqlite.close();
+    }
+  });
+
   test("creates 5 sub-tables, persists all memory records, and closes cleanly", async () => {
     const { conn, executedSql, closeSpy } = createMockDbConnection();
     const db = new ReportMetaDatabase(conn);

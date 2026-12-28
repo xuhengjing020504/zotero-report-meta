@@ -100,6 +100,7 @@ export function applyTitleRules<T extends NamingFields>(
   meta: T,
   rules: readonly TitleRule[],
   institutionAliases?: string,
+  lockedFields: readonly string[] = [],
 ): T {
   if (!meta.title || !rules.length) return meta;
   const tokens = namingTokens(meta);
@@ -110,9 +111,9 @@ export function applyTitleRules<T extends NamingFields>(
       return tokens.get(key) === value.trim();
     });
     if (!matches) continue;
-    const title = render(rule.template, tokens, "title");
-    if (!title) continue;
-    if (!rule.shortTemplate) return { ...meta, title };
+    const title = lockedFields.includes("title") ? meta.title : render(rule.template, tokens, "title");
+    if (title === undefined) continue;
+    if (!rule.shortTemplate || lockedFields.includes("shortTitle")) return { ...meta, title };
     const shortTitle = render(rule.shortTemplate, tokens, "shortTitle");
     if (!shortTitle) continue;
     return { ...meta, title, shortTitle: Array.from(shortTitle).slice(0, 30).join("") };

@@ -8,6 +8,7 @@ import type {
 } from "../types";
 import { sanitizeSlug } from "./categoryTemplates";
 import { REPORT_MARKETS } from "./taxonomy";
+import { cleanFieldLocks } from "./fieldLocks";
 
 const RECOGNITION_METHODS: readonly RecognitionMethod[] = [
   "heuristic-only",
@@ -25,6 +26,7 @@ const RECOGNITION_STATUSES: readonly RecognitionStatus[] = [
 
 const EXTRA_KEY_TO_FIELD: Record<string, keyof ExtraReportFields> = {
   "report-schema": "schemaVersion",
+  "report-locked-fields": "lockedFields",
   "report-category": "category",
   "report-subtype": "subtype",
   "report-entity": "entity",
@@ -46,6 +48,7 @@ const FIELD_SERIALIZATION_ORDER: ReadonlyArray<{
   key: string;
 }> = [
   { field: "schemaVersion", key: "Report-Schema" },
+  { field: "lockedFields", key: "Report-Locked-Fields" },
   { field: "category", key: "Report-Category" },
   { field: "subtype", key: "Report-Subtype" },
   { field: "entity", key: "Report-Entity" },
@@ -102,6 +105,11 @@ export function parseExtraReportFields(extra: string): Partial<ExtraReportFields
     }
 
     switch (field) {
+      case "lockedFields": {
+        const locks = cleanFieldLocks(rawVal.split(","));
+        if (locks.length) result.lockedFields = locks;
+        break;
+      }
       case "schemaVersion": {
         const parsed = Number.parseInt(rawVal, 10);
         if (Number.isFinite(parsed) && parsed > 0) {
@@ -190,6 +198,9 @@ function formatExtraFieldValue(
     return Math.max(0, Math.min(1, value)).toFixed(2);
   }
 
+  if (field === "lockedFields") {
+    return Array.isArray(value) ? cleanFieldLocks(value).join(", ") || null : null;
+  }
   if (field === "analystsCerts") {
     if (!Array.isArray(value)) {
       return null;

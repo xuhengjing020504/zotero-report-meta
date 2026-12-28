@@ -138,6 +138,8 @@ export interface ExtractionMemoryRecord {
   l1HintsJson: string;
   rawLlmJson: string;
   normalizedJson: string;
+  displayJson?: string;
+  cacheKey?: string;
   suggestionsJson: string;
   createdAt: string;
 }
@@ -240,6 +242,7 @@ export interface MemoryRepository {
 
 export interface ExtraReportFields {
   schemaVersion?: number;
+  lockedFields?: string[];
   category?: ReportCategory;
   subtype?: string;
   entity?: string;
@@ -313,6 +316,7 @@ export interface PluginSettings {
   customSectorAliasesJson: string;
   customCategoryTemplatesJson: string;
   memoryEnabled: boolean;
+  reuseUnchanged: boolean;
   memoryAutoMirrorEnabled: boolean;
   memoryCustomExportDir: string;
   memoryInjectTopK: number;
@@ -377,6 +381,7 @@ export type RecognitionOutcome =
 
 export interface RecognitionResult {
   outcome: RecognitionOutcome;
+  normalizedMetadata?: ReportMetadata;
   metadata?: ReportMetadata;
   l1Hints?: L1Hints;
   rawLlmResponse?: string;

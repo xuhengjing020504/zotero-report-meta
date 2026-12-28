@@ -2,6 +2,7 @@ import { buildReportTags, MANAGED_TAG_PREFIXES, normalizeDate } from "../core/no
 import type { NamingFields } from "../core/normalizer/namingFields";
 import { applyTitleRules, parseTitleRules } from "../core/normalizer/titleRules";
 import { isPrimaryPdf, namePrimaryPdf } from "./attachmentNaming";
+import { NATIVE_LOCK_FIELDS, preserveExtraFields } from "../core/schema/fieldLocks";
 import {
   isLockedInExtra,
   mergeExtraReportFields,
@@ -25,6 +26,7 @@ import type {
 
 export interface ApplyRecognitionResultOutput {
   parentItem?: Zotero.Item;
+  displayMetadata?: ReportMetadata;
   renamedTo?: string;
   namingError?: Error;
 }
@@ -88,7 +90,7 @@ function syncItemTags(
   item: Zotero.Item,
   nextManagedTags: string[],
   options: { preserveNonStatusManaged?: boolean } = {},
-): void {
+): boolean {
   const existing = item.getTags?.() ?? [];
   const preserved: Array<{ tag: string; type: number }> = [];
   const seen = new Set<string>();
@@ -110,7 +112,34 @@ function syncItemTags(
     seen.add(tagName);
   }
 
+  if (existing.length === preserved.length && existing.every((entry, i) =>
+    entry.tag === preserved[i]?.tag && (entry.type ?? 0) === preserved[i]?.type,
+  )) return false;
   item.setTags(preserved);
+  return true;
+}
+
+function withProtectedValues(
+  item: Zotero.Item,
+  result: RecognitionResult,
+  existing: ExtraReportFields,
+  settings: PluginSettings,
+): ReportMetadata {
+  const locks = existing.lockedFields ?? [];
+  const meta = preserveExtraFields(result.normalizedMetadata ?? result.metadata!, existing);
+  for (const field of NATIVE_LOCK_FIELDS) {
+    if (!locks.includes(field) || field === "authors") continue;
+    const value = item.getField(field) || "";
+    meta[field] = field === "date" ? normalizeDate(value) || value : value;
+  }
+  if (locks.includes("authors")) {
+    meta.authors = (item.getCreators?.() ?? []).map(creator => ({
+      name: [creator.firstName, creator.lastName].filter(Boolean).join(" "),
+    }));
+  }
+  if (!settings.autoExtractAbstract) meta.abstractNote = item.getField("abstractNote") || "";
+  return applyTitleRules(meta, parseTitleRules(settings.titleRulesJson).rules,
+    settings.customInstitutionAliasesJson, locks);
 }
 
 function safeSetField(item: Zotero.Item, field: string, value: string): void {
@@ -162,7 +191,7 @@ export class ReportItemWriter {
       return await this.markFailed(attachment, result.metadata, options);
     }
 
-    const meta = result.metadata;
+    let meta = result.metadata;
     if (!meta) return {};
 
     const idsToGuard = new Set<number>();
@@ -183,19 +212,20 @@ export class ReportItemWriter {
       for (const id of idsToGuard) this.inFlightWrites.add(id);
 
       const templates = resolveCategoryTemplates(settings.customCategoryTemplatesJson);
+      const existing = parseExtraReportFields(parentItem?.getField("extra") || "");
+      if (existing.status === "locked" && !options.forceOverwrite) return { parentItem };
+      const locks = existing.lockedFields ?? [];
+      if (parentItem && (locks.length || !settings.autoExtractAbstract)) {
+        meta = withProtectedValues(parentItem, result, existing, settings);
+      }
       const matchedTemplate = findCategoryTemplate(meta.category, templates);
       const desiredItemType = matchedTemplate?.zoteroItemType ?? "report";
 
       if (parentItem) {
-        const existingExtra = parentItem.getField("extra") || "";
-        if (isLockedInExtra(existingExtra) && !options.forceOverwrite) {
-          return { parentItem };
-        }
-        if (
-          parentItem.itemType === "document"
-          || (["report", "presentation", "interview"].includes(parentItem.itemType)
-            && parentItem.itemType !== desiredItemType)
-        ) {
+        // Changing item type can silently discard native fields that the new type lacks.
+        if (!NATIVE_LOCK_FIELDS.some(key => locks.includes(key))
+          && ["document", "report", "presentation", "interview"].includes(parentItem.itemType)
+          && parentItem.itemType !== desiredItemType) {
           const targetTypeId = this.getItemTypeId(desiredItemType) || this.getItemTypeId("report");
           if (typeof targetTypeId === "number") {
             parentItem.setType(targetTypeId);
@@ -215,7 +245,7 @@ export class ReportItemWriter {
         isNewParent = true;
       }
 
-      this.populateReportFields(parentItem, meta, settings, templates);
+      this.populateReportFields(parentItem, meta, settings, templates, locks);
 
       if (typeof parentItem.id === "number") {
         idsToGuard.add(parentItem.id);
@@ -235,16 +265,17 @@ export class ReportItemWriter {
         await attachment.saveTx();
       }
 
-      if (meta.status === "locked" || meta.status === "failed") return { parentItem };
+      const output = { parentItem, displayMetadata: meta };
+      if (meta.status === "locked" || meta.status === "failed") return output;
       try {
-        if (settings.renameMode === "off" || !await isPrimaryPdf(parentItem, attachment)) return { parentItem };
+        if (settings.renameMode === "off" || !await isPrimaryPdf(parentItem, attachment)) return output;
         const renamedTo = await namePrimaryPdf(
           parentItem, attachment, meta, settings, isNewParent ? undefined : this.getPreviousFilename,
         );
-        return { parentItem, ...(renamedTo ? { renamedTo } : {}) };
+        return { ...output, ...(renamedTo ? { renamedTo } : {}) };
       } catch (error) {
         // The metadata was saved successfully even if the file was missing or in use.
-        return { parentItem, namingError: error instanceof Error ? error : new Error(String(error)) };
+        return { ...output, namingError: error instanceof Error ? error : new Error(String(error)) };
       }
     } finally {
       for (const id of idsToGuard) {
@@ -253,7 +284,11 @@ export class ReportItemWriter {
     }
   }
 
-  async applySavedNamingRules(attachment: Zotero.Item, settings: PluginSettings): Promise<boolean> {
+  async applySavedNamingRules(
+    attachment: Zotero.Item,
+    settings: PluginSettings,
+    replay?: ReportMetadata,
+  ): Promise<boolean> {
     if (!attachment.parentItemID) return false;
     const parent = await this.getItemById(attachment.parentItemID);
     if (!parent || parent.deleted) return false;
@@ -273,19 +308,42 @@ export class ReportItemWriter {
       seriesTitle: parent.getField("seriesTitle") || "",
       reportNumber: parent.getField("reportNumber") || "",
     };
-    const next = applyTitleRules(fields, rules, settings.customInstitutionAliasesJson);
+    const locks = extra.lockedFields ?? [];
+    const source = { ...fields };
+    if (replay) {
+      // Only reprocess naming and normalization. Keep manually edited subjects, dates,
+      // creators, custom fields and classification as the source for the current item.
+      for (const key of ["title", "shortTitle", "institution", "sector", "rating"] as const) {
+        const value = replay[key];
+        if (!locks.includes(key) && value) source[key] = value;
+      }
+    }
+    const next = applyTitleRules(source, rules, settings.customInstitutionAliasesJson, locks);
     this.inFlightWrites.add(parent.id);
     this.inFlightWrites.add(attachment.id);
     try {
-      const titleChanged = next.title !== fields.title || next.shortTitle !== fields.shortTitle;
-      if (titleChanged) {
-        if (next.title !== fields.title) parent.setField("title", next.title);
-        if (next.shortTitle !== fields.shortTitle) safeSetField(parent, "shortTitle", next.shortTitle);
-        await parent.saveTx({ notifierData: { skipRenameFile: true } });
+      let changed = false;
+      for (const key of ["title", "shortTitle", "institution"] as const) {
+        if (next[key] === fields[key]) continue;
+        safeSetField(parent, key, next[key]);
+        changed = true;
       }
+      if (next.sector !== fields.sector || next.rating !== fields.rating) {
+        parent.setField("extra", mergeExtraReportFields(parent.getField("extra"), {
+          ...extra, sector: next.sector, rating: next.rating,
+        }));
+        changed = true;
+      }
+      if (replay && settings.autoTaggingEnabled) {
+        const { managedTags, statusTags } = buildReportTags({
+          ...next, status: extra.status ?? replay.status,
+        }, resolveCategoryTemplates(settings.customCategoryTemplatesJson));
+        changed = syncItemTags(parent, [...managedTags, ...statusTags]) || changed;
+      }
+      if (changed) await parent.saveTx({ notifierData: { skipRenameFile: true } });
       const attachmentTitle = attachment.getField("title");
       const renamed = await namePrimaryPdf(parent, attachment, next, settings, this.getPreviousFilename);
-      return titleChanged || Boolean(renamed) || attachment.getField("title") !== attachmentTitle;
+      return changed || Boolean(renamed) || attachment.getField("title") !== attachmentTitle;
     } finally {
       this.inFlightWrites.delete(parent.id);
       this.inFlightWrites.delete(attachment.id);
@@ -464,29 +522,25 @@ export class ReportItemWriter {
     meta: ReportMetadata,
     settings: PluginSettings,
     templates: readonly CategoryTemplate[],
+    locks: string[],
   ): void {
-    if (meta.title) safeSetField(item, "title", meta.title);
-    if (meta.shortTitle) safeSetField(item, "shortTitle", meta.shortTitle);
-    safeSetField(item, "institution", meta.institution || "");
-    safeSetField(item, "reportType", getCategoryLabelZh(meta.category, templates) || meta.subtype || "");
-    safeSetField(item, "date", meta.date || "");
-    safeSetField(item, "seriesTitle", meta.seriesTitle ?? "");
-    safeSetField(item, "reportNumber", meta.reportNumber ?? "");
+    for (const field of NATIVE_LOCK_FIELDS) {
+      if (field === "authors" || locks.includes(field)) continue;
+      if (field === "abstractNote" && !settings.autoExtractAbstract) continue;
+      if ((field === "title" || field === "shortTitle") && !meta[field]) continue;
+      safeSetField(item, field, meta[field] ?? "");
+    }
+    if (!locks.includes("category")) {
+      safeSetField(item, "reportType", getCategoryLabelZh(meta.category, templates) || meta.subtype || "");
+    }
     safeSetField(item, "place", meta.place ?? "");
     safeSetField(item, "pages", meta.pages !== undefined ? String(meta.pages) : "");
     safeSetField(item, "language", meta.language || "");
-    if (settings.autoExtractAbstract) {
-      safeSetField(item, "abstractNote", meta.abstractNote || "");
-    }
-
-    if (meta.authors.length > 0) {
-      item.setCreators(meta.authors.map(toZoteroCreator));
-    } else {
-      item.setCreators([]);
-    }
+    if (!locks.includes("authors")) item.setCreators(meta.authors.map(toZoteroCreator));
 
     const existingExtra = item.getField("extra") || "";
     const extraFields = reportMetadataToExtraFields(meta);
+    extraFields.lockedFields = locks;
     const mergedExtra = mergeExtraReportFields(existingExtra, extraFields);
     item.setField("extra", mergedExtra);
 
@@ -525,7 +579,8 @@ export class ReportItemWriter {
         const existingFields = parseExtraReportFields(existingExtra);
         const patch: ExtraReportFields = {
           ...existingFields,
-          ...(meta ? reportMetadataToExtraFields(meta) : {}),
+          ...(meta && !existingFields.category && !existingFields.lockedFields?.length
+            ? reportMetadataToExtraFields(meta) : {}),
           status: "failed",
         };
         parentItem.setField("extra", mergeExtraReportFields(existingExtra, patch));

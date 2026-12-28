@@ -18,12 +18,15 @@ import type {
   QueueProgress,
   RecognitionInput,
   RecognitionResult,
+  ReportMetadata,
   ReportCategory,
   TemplateProposalRecord,
   TemplateProposalStatus,
   TemplateVersionRecord,
 } from "../core/types";
 import { ReportItemWriter } from "./itemWriter";
+import { recognitionCacheKey } from "./recognitionCache";
+import { replayExtraction } from "../core/pipeline/extraction";
 import { extractAttachmentPdfData } from "./pdfExtractor";
 import { renderAttachmentPagesToImages } from "./pdfRenderer";
 import type { MemoryMirrorWriter } from "./storage/memoryMirrorFs";
@@ -138,17 +141,24 @@ export class RecognitionController {
     }
   }
 
-  applyNamingRules(items: Zotero.Item[], signal: AbortSignal): Promise<void> {
-    return this.trackWork(this.applyNamingBatch(items, signal));
+  applyNamingRules(items: Zotero.Item[], signal: AbortSignal, replay = false): Promise<void> {
+    return this.trackWork(this.applyNamingBatch(items, signal, replay));
   }
 
-  private async applyNamingBatch(items: Zotero.Item[], signal: AbortSignal): Promise<void> {
+  private async applyNamingBatch(items: Zotero.Item[], signal: AbortSignal, replay: boolean): Promise<void> {
     const settings = this.getSettings();
     const counts = { changed: 0, unchanged: 0, failed: 0 };
+    let unavailable = 0;
     for (const attachment of await this.resolvePdfAttachments(items)) {
       if (signal.aborted) return;
       try {
-        const changed = await this.itemWriter.applySavedNamingRules(attachment, settings);
+        const source = replay ? await this.loadReplaySource(attachment, settings) : undefined;
+        if (replay && !source) {
+          unavailable++;
+          continue;
+        }
+        if (signal.aborted) return;
+        const changed = await this.itemWriter.applySavedNamingRules(attachment, settings, source);
         if (changed) counts.changed++;
         else counts.unchanged++;
       } catch (error) {
@@ -156,7 +166,26 @@ export class RecognitionController {
         this.logError(error instanceof Error ? error : new Error(String(error)));
       }
     }
-    if (!signal.aborted) this.progress.showNamingSummary(counts);
+    if (signal.aborted) return;
+    if (replay) this.progress.showNamingSummary(counts, unavailable);
+    else this.progress.showNamingSummary(counts);
+  }
+
+  private async loadReplaySource(
+    attachment: Zotero.Item,
+    settings: PluginSettings,
+  ): Promise<ReportMetadata | undefined> {
+    if (!settings.memoryEnabled || !this.memoryRepo || !attachment.parentItemID) return;
+    const parent = await this.getItemById(attachment.parentItemID);
+    if (!parent || parent.deleted) return;
+    const extra = parseExtraReportFields(parent.getField("extra"));
+    if (!extra.category || !extra.fileHash || extra.status === "locked" || extra.status === "failed") return;
+    const record = await this.memoryRepo.getLatestExtractionForItem(parent.key);
+    if (!record || record.fileSha256 !== extra.fileHash || record.status === "failed") return;
+    // A PDF may have been replaced in place since the previous extraction.
+    const { fileHash } = await this.extractPdfData(attachment, { fingerprintOnly: true });
+    if (fileHash !== record.fileSha256) return;
+    return replayExtraction(record, settings);
   }
 
   async testConnection(settings: PluginSettings): Promise<{ ok: boolean; message: string }> {
@@ -421,7 +450,6 @@ export class RecognitionController {
       parentItem = await this.getItemById(attachment.parentItemID);
     }
 
-    const extracted = await this.extractPdfData(attachment);
     const collectionIds = (parentItem ? parentItem.getCollections?.() : attachment.getCollections?.()) ?? [];
     const collectionKeys = collectionIds
       .map(id => this.getCollectionKeyById(id))
@@ -429,7 +457,12 @@ export class RecognitionController {
 
     const forcedSet = new Set(parseCollectionKeyList(settings.forcedCollectionKeys));
     const inForcedCollection = collectionKeys.some(key => forcedSet.has(key));
-
+    const excluded = new Set(parseCollectionKeyList(settings.excludedCollectionKeys));
+    if (collectionKeys.some(key => excluded.has(key))) return { outcome: "skipped_excluded" };
+    const explicit = Boolean(options.forceReport || options.forceVlm || options.targetCategory);
+    const existingExtra = parentItem ? parentItem.getField("extra") : "";
+    const existing = parseExtraReportFields(existingExtra);
+    if (existing.status === "locked" && !explicit) return { outcome: "skipped_locked" };
     let memoryNotes: MemoryNoteRecord[] | undefined;
     if (settings.memoryEnabled && settings.memoryInjectTopK > 0 && this.memoryRepo) {
       try {
@@ -442,13 +475,37 @@ export class RecognitionController {
       }
     }
 
+    let cacheKey: string | undefined;
+    let skipTextIfHash: string | undefined;
+    if (settings.memoryEnabled && this.memoryRepo && settings.reuseUnchanged && !explicit
+        && parentItem && existing.status === "ok" && existing.fileHash) {
+      try {
+        cacheKey = await recognitionCacheKey(attachment, settings, memoryNotes);
+        const cached = await this.memoryRepo.getLatestExtractionForItem(parentItem.key);
+        if (cached?.status === "ok" && cached.cacheKey === cacheKey
+            && cached.fileSha256 === existing.fileHash && cached.displayJson) {
+          replayExtraction(cached, settings); // Invalid records must not suppress a fresh request.
+          skipTextIfHash = cached.fileSha256;
+        }
+      } catch (error) {
+        this.logError(error instanceof Error ? error : new Error(String(error)));
+      }
+    }
+
+    signal.throwIfAborted();
+    const extracted = await this.extractPdfData(attachment, { skipTextIfHash });
+    signal.throwIfAborted();
+    if (skipTextIfHash && extracted.fileHash === skipTextIfHash) {
+      return { outcome: "skipped_unchanged", reason: "PDF and extraction settings are unchanged." };
+    }
+
     const input: RecognitionInput = {
       itemKey: attachment.key,
       filename: extracted.filename,
       existingTitle: parentItem ? parentItem.getField("title") : attachment.getField?.("title"),
-      existingExtra: parentItem ? parentItem.getField("extra") : undefined,
+      existingExtra,
       collectionKeys,
-      forceReport: Boolean(options.forceReport || options.forceVlm || options.targetCategory || inForcedCollection),
+      forceReport: explicit || inForcedCollection,
       forceVlm: options.forceVlm,
       targetCategory: options.targetCategory,
       memoryNotes,
@@ -472,7 +529,7 @@ export class RecognitionController {
     });
 
     const writeOutput = await this.itemWriter.applyRecognitionResult(attachment, result, settings, {
-      forceOverwrite: Boolean(options.forceReport || options.forceVlm || options.targetCategory),
+      forceOverwrite: explicit,
     });
     if (writeOutput.namingError) {
       this.logError(writeOutput.namingError);
@@ -484,7 +541,15 @@ export class RecognitionController {
       && this.memoryRepo
       && result.outcome === "recognized"
       && result.metadata
+      && writeOutput.displayMetadata
     ) {
+      if (!cacheKey && extracted.fileHash && !options.forceVlm && !options.targetCategory) {
+        try {
+          cacheKey = await recognitionCacheKey(attachment, settings, memoryNotes);
+        } catch (error) {
+          this.logError(error instanceof Error ? error : new Error(String(error)));
+        }
+      }
       try {
         await this.memoryRepo.recordExtraction({
           itemKey: writeOutput.parentItem?.key || attachment.key,
@@ -498,7 +563,9 @@ export class RecognitionController {
           status: result.metadata.status,
           l1HintsJson: JSON.stringify(result.l1Hints ?? {}),
           rawLlmJson: result.rawLlmResponse ?? "",
-          normalizedJson: JSON.stringify(result.metadata),
+          normalizedJson: JSON.stringify(result.normalizedMetadata ?? result.metadata),
+          displayJson: JSON.stringify(writeOutput.displayMetadata),
+          cacheKey: writeOutput.namingError || !extracted.fileHash ? undefined : cacheKey,
           suggestionsJson: JSON.stringify(result.metadata.schemaSuggestions ?? []),
           createdAt: new Date().toISOString(),
         });

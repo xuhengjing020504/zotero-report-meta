@@ -186,7 +186,12 @@ function parseFullTextResponse(raw: unknown): { text: string; pageCount?: number
 
 export async function extractAttachmentPdfData(
   attachment: Zotero.Item,
-  options: { maxPages?: number; deps?: PdfExtractorDeps } = {},
+  options: {
+    maxPages?: number;
+    deps?: PdfExtractorDeps;
+    fingerprintOnly?: boolean;
+    skipTextIfHash?: string;
+  } = {},
 ): Promise<ExtractedPdfData> {
   const maxPages = Math.max(1, options.maxPages ?? DEFAULT_MAX_PAGES);
   const deps = options.deps ?? {};
@@ -205,6 +210,23 @@ export async function extractAttachmentPdfData(
   let pageCount: number | undefined;
   let pdfBytes: Uint8Array | undefined;
   let fileHash: string | undefined;
+
+  if (typeof filePath === "string" && filePath) {
+    try {
+      const readBinary = deps.readBinaryFile ?? defaultReadBinaryFile;
+      const bytes = await readBinary(filePath);
+      if (bytes.byteLength > 0) {
+        pdfBytes = bytes;
+        const sha = deps.sha256Hex ?? computeSha256Hex;
+        fileHash = await sha(bytes);
+      }
+    } catch {
+      // A missing file must never match a cached fingerprint. Full text may still be indexed.
+    }
+  }
+  if (options.fingerprintOnly || (fileHash && fileHash === options.skipTextIfHash)) {
+    return { filename, fileHash, textSnippet: "" };
+  }
 
   try {
     const getFullText = deps.getFullText
@@ -253,20 +275,6 @@ export async function extractAttachmentPdfData(
     }
   } catch {
     // Ignore Fulltext.getPages failures.
-  }
-
-  if (typeof filePath === "string" && filePath) {
-    try {
-      const readBinary = deps.readBinaryFile ?? defaultReadBinaryFile;
-      const bytes = await readBinary(filePath);
-      if (bytes.byteLength > 0) {
-        pdfBytes = bytes;
-        const sha = deps.sha256Hex ?? computeSha256Hex;
-        fileHash = await sha(bytes);
-      }
-    } catch {
-      // Missing or unreadable file on disk; return extracted text/metadata gracefully.
-    }
   }
 
   if (textSnippet.length > MAX_SNIPPET_CHARS) {

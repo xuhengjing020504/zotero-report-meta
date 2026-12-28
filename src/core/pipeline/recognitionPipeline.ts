@@ -10,7 +10,8 @@ import {
   buildDynamicReportJsonSchema,
   resolveCategoryTemplates,
 } from "../schema/categoryTemplates";
-import { shouldTriggerVlmFallback, validateRawExtraction } from "../schema/validator";
+import { shouldTriggerVlmFallback } from "../schema/validator";
+import { normalizeExtraction } from "./extraction";
 import type {
   FetchLike,
   L1Hints,
@@ -272,15 +273,9 @@ export class RecognitionPipeline {
               ? "vlm-pdf"
               : "vlm-image";
 
-        const metadata = validateRawExtraction(response.parsed, l1Hints!, {
-          confidenceThreshold: settings.confidenceThreshold,
-          method,
-          autoNormalize: settings.autoNormalizeEntities,
-          customInstitutionAliasesJson: settings.customInstitutionAliasesJson,
-          customSectorAliasesJson: settings.customSectorAliasesJson,
-          templates,
-          targetCategory: input.targetCategory,
-        });
+        const metadata = normalizeExtraction(
+          response.parsed, l1Hints!, settings, method, input.targetCategory, templates,
+        );
 
         return {
           metadata,
@@ -407,10 +402,6 @@ export class RecognitionPipeline {
         }
       }
 
-      if (!settings.autoExtractAbstract) {
-        finalMetadata = { ...finalMetadata, abstractNote: "" };
-      }
-
       if (finalMetadata.pages === undefined && discoveredPageCount !== undefined) {
         finalMetadata = { ...finalMetadata, pages: discoveredPageCount };
       }
@@ -418,12 +409,17 @@ export class RecognitionPipeline {
         finalMetadata = { ...finalMetadata, fileHash: input.fileHash };
       }
 
+      const normalizedMetadata = finalMetadata;
+      if (!settings.autoExtractAbstract) {
+        finalMetadata = { ...finalMetadata, abstractNote: "" };
+      }
       const { rules, error } = parseTitleRules(settings.titleRulesJson);
       if (error) warnings.push(`Invalid title rules: ${error}`);
       finalMetadata = applyTitleRules(finalMetadata, rules, settings.customInstitutionAliasesJson);
 
       const result: RecognitionResult = {
         outcome: "recognized",
+        normalizedMetadata,
         metadata: finalMetadata,
         l1Hints,
         ...(finalRawText ? { rawLlmResponse: finalRawText } : {}),

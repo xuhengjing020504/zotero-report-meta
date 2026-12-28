@@ -1,4 +1,5 @@
 import { parseExtraReportFields } from "../../core/schema/extraCodec";
+import { NATIVE_LOCK_FIELDS } from "../../core/schema/fieldLocks";
 import {
   BUILT_IN_CATEGORY_TEMPLATES,
   DEFAULT_VISIBLE_FIELDS,
@@ -351,6 +352,51 @@ export class ReportItemPaneSectionController {
     }
 
     body.append(grid);
+
+    const protection = doc.createElementNS(HTML_NS, "details") as HTMLDetailsElement;
+    protection.style.marginTop = "8px";
+    const summary = doc.createElementNS(HTML_NS, "summary") as HTMLElement;
+    const protectedKeys = new Set(fields.lockedFields ?? []);
+    const updateSummary = () => {
+      summary.textContent = `${this.label("zotero-report-meta-pane-locks", "Protected fields")} (${protectedKeys.size})`;
+    };
+    updateSummary();
+    const hint = doc.createElementNS(HTML_NS, "p") as HTMLElement;
+    hint.textContent = this.label("zotero-report-meta-pane-locks-hint", "Checked fields keep their values during recognition and local processing.");
+    hint.style.fontSize = "12px";
+    const choices = doc.createElementNS(HTML_NS, "div") as HTMLElement;
+    choices.style.display = "grid";
+    choices.style.gridTemplateColumns = "repeat(auto-fit, minmax(110px, 1fr))";
+    const labels = new Map<string, string>();
+    for (const key of [...NATIVE_LOCK_FIELDS, "category", "subtype"]) {
+      labels.set(key, this.label(`zotero-report-meta-pane-field-${key}`, key));
+    }
+    for (const field of activeFields) {
+      const key = field.isCustom ? `custom:${field.key}` : field.key;
+      labels.set(key, field.isCustom ? field.label : this.label(this.builtInFieldL10nId(key), field.label));
+    }
+    // Keep locks from a previous category visible so the user can release them.
+    for (const key of protectedKeys) if (!labels.has(key)) labels.set(key, key);
+    for (const [key, name] of labels) {
+      const label = doc.createElementNS(HTML_NS, "label") as HTMLLabelElement;
+      const checkbox = doc.createElementNS(HTML_NS, "input") as HTMLInputElement;
+      checkbox.type = "checkbox";
+      checkbox.setAttribute("data-field", `lock:${key}`);
+      checkbox.checked = protectedKeys.has(key);
+      checkbox.disabled = !canEdit;
+      listen(checkbox, "change", () => {
+        if (checkbox.checked) protectedKeys.add(key);
+        else protectedKeys.delete(key);
+        updateSummary();
+        commitPatch({ lockedFields: [...protectedKeys] });
+      });
+      const caption = doc.createElementNS(HTML_NS, "span") as HTMLElement;
+      caption.textContent = name;
+      label.append(checkbox, caption);
+      choices.append(label);
+    }
+    protection.append(summary, hint, choices);
+    body.append(protection);
 
     if (activeCategory && this.callbacks.onReRecognizeWithCategory) {
       const actionBar = doc.createElementNS(HTML_NS, "div") as HTMLElement;

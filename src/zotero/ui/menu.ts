@@ -12,7 +12,7 @@ export interface ReportMenuCallbacks {
   getCategoryTemplates?: () => CategoryTemplate[];
   onRecognizeItems: (items: Zotero.Item[], options?: { forceVlm?: boolean }) => void | Promise<void>;
   onRecognizeItemsWithCategory?: (items: Zotero.Item[], categoryId: string) => void | Promise<void>;
-  onApplyNamingRules: (items: Zotero.Item[]) => void | Promise<void>;
+  onApplyNamingRules: (items: Zotero.Item[], replay?: boolean) => void | Promise<void>;
   onToggleLockItems: (items: Zotero.Item[]) => void | Promise<void>;
   onRecognizeCollection: (
     collections: MenuCollectionRef[],
@@ -130,6 +130,11 @@ export class ReportMenuController {
                 "zotero-report-meta-menu-rename-attachments",
                 "Apply Title and PDF Naming Rules Locally",
                 items => this.callbacks.onApplyNamingRules(items),
+              ),
+              this.itemAction(
+                "zotero-report-meta-menu-replay",
+                "Reapply Local Rules from Extraction History",
+                items => this.callbacks.onApplyNamingRules(items, true),
               ),
               this.itemAction(
                 "zotero-report-meta-menu-toggle-lock",

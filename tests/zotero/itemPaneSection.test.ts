@@ -17,6 +17,7 @@ class FakeElement {
   type = "";
   value = "";
   disabled = false;
+  checked = false;
   private _textContent = "";
 
   constructor(tagName: string) {
@@ -197,6 +198,18 @@ describe("ReportItemPaneSectionController", () => {
     ratingInput.dispatchEvent("change");
     expect(callbacks.onUpdateExtraFields).toHaveBeenCalledWith(reportItem, { rating: "强烈推荐" });
 
+    const titleLock = body.findByField("lock:title")!;
+    const ratingLock = body.findByField("lock:rating")!;
+    titleLock.checked = true;
+    titleLock.dispatchEvent("change");
+    ratingLock.checked = true;
+    ratingLock.dispatchEvent("change");
+    expect(callbacks.onUpdateExtraFields).toHaveBeenLastCalledWith(reportItem, { lockedFields: ["title", "rating"] });
+    expect(ratingInput.disabled).toBe(false);
+    titleLock.checked = false;
+    titleLock.dispatchEvent("change");
+    expect(callbacks.onUpdateExtraFields).toHaveBeenLastCalledWith(reportItem, { lockedFields: ["rating"] });
+
     // Locked item disables editable fields and re-recognize button
     const lockedItem = makeItem("report", "Report-Status: locked");
     capturedOptions?.onItemChange?.({ ...baseHookArgs, item: lockedItem } as never);
@@ -208,6 +221,7 @@ describe("ReportItemPaneSectionController", () => {
       item: lockedItem,
     } as never);
     expect(body.findByField("entity")?.disabled).toBe(true);
+    expect(body.findByField("lock:title")?.disabled).toBe(true);
 
     // Trigger section buttons
     const eventArgs = { ...baseHookArgs, item: reportItem, event: {} } as never;
