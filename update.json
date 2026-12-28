@@ -3,9 +3,9 @@
     "zotero-report-meta@zotero.local": {
       "updates": [
         {
-          "version": "0.1.1",
-          "update_link": "https://github.com/xuhengjing020504/zotero-report-meta/releases/download/v0.1.1/zotero-report-meta.xpi",
-          "update_hash": "sha256:645f80b28cccf263f32aeb11003224a6420dd82b74e7af3392855a65352511df",
+          "version": "0.1.2",
+          "update_link": "https://github.com/xuhengjing020504/zotero-report-meta/releases/download/v0.1.2/zotero-report-meta.xpi",
+          "update_hash": "sha256:593a81fa16ff9a6a1eabf2c8f25df77a68f7528bfc8f286a9d6b8bb80f0955bd",
           "applications": {
             "zotero": {
               "strict_min_version": "8.0",
