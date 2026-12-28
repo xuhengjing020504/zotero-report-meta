@@ -5,7 +5,7 @@
         {
           "version": "0.1.1",
           "update_link": "https://github.com/xuhengjing020504/zotero-report-meta/releases/download/v0.1.1/zotero-report-meta.xpi",
-          "update_hash": "sha256:3decaff39a88252269ef8409d3b9fbd8a9080e434979021a5d9bbc806ffe1f1f",
+          "update_hash": "sha256:645f80b28cccf263f32aeb11003224a6420dd82b74e7af3392855a65352511df",
           "applications": {
             "zotero": {
               "strict_min_version": "8.0",
