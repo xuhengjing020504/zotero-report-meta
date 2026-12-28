@@ -1,0 +1,43 @@
+{
+  "name": "zotero-report-meta",
+  "version": "0.1.1",
+  "private": true,
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/xuhengjing020504/zotero-report-meta.git"
+  },
+  "config": {
+    "addonName": "Zotero Report Meta",
+    "addonID": "zotero-report-meta@zotero.local",
+    "addonRef": "ZoteroReportMeta",
+    "addonInstance": "addon",
+    "prefsPrefix": "extensions.zotero-report-meta"
+  },
+  "scripts": {
+    "dev": "zotero-plugin dev",
+    "build": "zotero-plugin build",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint src tests",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "pdf-lib": "^1.17.1"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.5",
+    "@types/node": "^22.20.5",
+    "eslint": "^9.39.5",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.74.0",
+    "vitest": "^5.1.1",
+    "zotero-plugin-scaffold": "^0.9.4",
+    "zotero-types": "^4.1.3"
+  },
+  "overrides": {
+    "zotero-plugin-scaffold": {
+      "@swc/core": "npm:@swc/wasm@1.16.22"
+    }
+  }
+}

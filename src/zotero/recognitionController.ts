@@ -1,0 +1,561 @@
+import { resolveProviders } from "../core/llm/providerFactory";
+import {
+  approveTemplateProposal,
+  rejectTemplateProposal,
+  rollbackTemplateVersion,
+  runSchemaEvolutionReview,
+} from "../core/memory/schemaArchitect";
+import { RecognitionPipeline } from "../core/pipeline/recognitionPipeline";
+import { RecognitionQueue } from "../core/pipeline/recognitionQueue";
+import { parseExtraReportFields } from "../core/schema/extraCodec";
+import type {
+  CategoryTemplate,
+  FetchLike,
+  MemoryNoteRecord,
+  MemoryRepository,
+  PipelineEvent,
+  PluginSettings,
+  QueueProgress,
+  RecognitionInput,
+  RecognitionResult,
+  ReportCategory,
+  TemplateProposalRecord,
+  TemplateProposalStatus,
+  TemplateVersionRecord,
+} from "../core/types";
+import { ReportItemWriter } from "./itemWriter";
+import { extractAttachmentPdfData } from "./pdfExtractor";
+import { renderAttachmentPagesToImages } from "./pdfRenderer";
+import type { MemoryMirrorWriter } from "./storage/memoryMirrorFs";
+import { parseCollectionKeyList } from "./storage/prefs";
+import { ProgressController } from "./ui/progress";
+
+export interface RecognitionControllerDeps {
+  getSettings: () => PluginSettings;
+  itemWriter?: ReportItemWriter;
+  progress?: ProgressController;
+  memoryRepo?: MemoryRepository;
+  mirrorWriter?: MemoryMirrorWriter;
+  fetchImpl?: FetchLike;
+  extractPdfData?: typeof extractAttachmentPdfData;
+  renderPages?: typeof renderAttachmentPagesToImages;
+  getItemsByIds?: (ids: number[]) => Promise<Zotero.Item[]>;
+  getItemById?: (id: number) => Promise<Zotero.Item | false>;
+  getCollectionKeyById?: (collectionID: number) => string | undefined;
+  logError?: (error: Error) => void;
+}
+
+export interface RecognizeItemsOptions {
+  forceReport?: boolean;
+  forceVlm?: boolean;
+  targetCategory?: ReportCategory;
+  silent?: boolean;
+}
+
+export interface RecognizeCollectionOptions {
+  onlyUnprocessed?: boolean;
+  recursive?: boolean;
+}
+
+function defaultGetCollectionKeyById(collectionID: number): string | undefined {
+  if (typeof Zotero === "undefined") return undefined;
+  const col = Zotero.Collections.get(collectionID);
+  return col && typeof col === "object" ? col.key : undefined;
+}
+
+function isUnprocessedStatus(status: string | undefined): boolean {
+  return !status || status === "failed";
+}
+
+export class RecognitionController {
+  readonly itemWriter: ReportItemWriter;
+  private readonly getSettings: () => PluginSettings;
+  private readonly progress: ProgressController;
+  private readonly memoryRepo?: MemoryRepository;
+  private readonly mirrorWriter?: MemoryMirrorWriter;
+  private readonly fetchImpl?: FetchLike;
+  private readonly extractPdfData: typeof extractAttachmentPdfData;
+  private readonly renderPages: typeof renderAttachmentPagesToImages;
+  private readonly getItemsByIds: (ids: number[]) => Promise<Zotero.Item[]>;
+  private readonly getItemById: (id: number) => Promise<Zotero.Item | false>;
+  private readonly getCollectionKeyById: (collectionID: number) => string | undefined;
+  private readonly logError: (error: Error) => void;
+
+  private activeQueue?: RecognitionQueue;
+  private activeAbort?: AbortController;
+  private activePromises = new Set<Promise<void>>();
+
+  constructor(deps: RecognitionControllerDeps) {
+    this.getSettings = deps.getSettings;
+    this.itemWriter = deps.itemWriter ?? new ReportItemWriter();
+    this.progress = deps.progress ?? new ProgressController();
+    this.memoryRepo = deps.memoryRepo;
+    this.mirrorWriter = deps.mirrorWriter;
+    this.fetchImpl = deps.fetchImpl;
+    this.extractPdfData = deps.extractPdfData ?? extractAttachmentPdfData;
+    this.renderPages = deps.renderPages ?? renderAttachmentPagesToImages;
+    this.getItemsByIds = deps.getItemsByIds ?? (ids => Zotero.Items.getAsync(ids));
+    this.getItemById = deps.getItemById ?? (id => Zotero.Items.getAsync(id));
+    this.getCollectionKeyById = deps.getCollectionKeyById ?? defaultGetCollectionKeyById;
+    this.logError = deps.logError
+      ?? (error => {
+        if (typeof Zotero !== "undefined") Zotero.logError(error);
+      });
+  }
+
+  async recognizeItems(
+    items: Zotero.Item[],
+    options: RecognizeItemsOptions = {},
+  ): Promise<void> {
+    const attachments = await this.resolvePdfAttachments(items);
+    if (attachments.length === 0) return;
+
+    const run = this.executeBatch(attachments, options);
+    this.activePromises.add(run);
+    try {
+      await run;
+    } finally {
+      this.activePromises.delete(run);
+    }
+  }
+
+  async recognizeCollection(
+    collection: Zotero.Collection,
+    options: RecognizeCollectionOptions = {},
+  ): Promise<void> {
+    const attachments = await this.collectCollectionPdfAttachments(collection, options);
+    if (attachments.length === 0) return;
+    await this.recognizeItems(attachments, { silent: false });
+  }
+
+  async toggleLockForItems(items: Zotero.Item[]): Promise<void> {
+    for (const item of items) {
+      if (!item || item.deleted) continue;
+      await this.itemWriter.toggleLock(item);
+    }
+  }
+
+  async testConnection(settings: PluginSettings): Promise<{ ok: boolean; message: string }> {
+    const { textProvider, vlmProvider, diagnostics } = resolveProviders(settings, this.fetchImpl);
+    const provider = textProvider ?? vlmProvider;
+    if (!provider) {
+      return {
+        ok: false,
+        message: diagnostics[0] ?? "No provider configured",
+      };
+    }
+
+    const textResult = textProvider
+      ? await textProvider.testConnection()
+      : { ok: true, message: "" };
+    if (!textResult.ok) return textResult;
+
+    if (!settings.vlmSameAsText && vlmProvider && vlmProvider !== textProvider) {
+      const vlmResult = await vlmProvider.testConnection();
+      if (!vlmResult.ok) {
+        return { ok: false, message: `VLM: ${vlmResult.message}` };
+      }
+      return {
+        ok: true,
+        message: [textResult.message, `VLM: ${vlmResult.message}`].filter(Boolean).join(" | "),
+      };
+    }
+
+    return textResult;
+  }
+
+  cancelActive(): void {
+    this.activeAbort?.abort();
+    this.activeQueue?.cancelAll();
+  }
+
+  async waitForIdle(): Promise<void> {
+    await Promise.allSettled([...this.activePromises]);
+    if (this.activeQueue) {
+      await this.activeQueue.waitForIdle();
+    }
+  }
+
+  async runMemoryReflection(settings: PluginSettings): Promise<{
+    notesUpserted: number;
+    proposalsCreated: number;
+    pendingProposals: TemplateProposalRecord[];
+  }> {
+    if (!this.memoryRepo) {
+      throw new Error("Memory repository is unavailable.");
+    }
+    const { textProvider, vlmProvider, diagnostics } = resolveProviders(settings, this.fetchImpl);
+    const provider = textProvider ?? vlmProvider;
+    if (!provider) {
+      throw new Error(diagnostics[0] ?? "No LLM provider configured for schema reflection.");
+    }
+    const result = await runSchemaEvolutionReview({
+      provider,
+      repo: this.memoryRepo,
+      settings,
+    });
+    if (settings.memoryAutoMirrorEnabled && this.mirrorWriter) {
+      await this.mirrorWriter.syncMirror(this.memoryRepo, settings);
+    }
+    return result;
+  }
+
+  async listProposals(status?: TemplateProposalStatus): Promise<TemplateProposalRecord[]> {
+    if (!this.memoryRepo) return [];
+    return await this.memoryRepo.listProposals(status);
+  }
+
+  async approveProposal(
+    proposalId: number,
+    settings: PluginSettings,
+    updateSettings: (partial: Partial<PluginSettings>) => PluginSettings,
+  ): Promise<{ proposal: TemplateProposalRecord | null; updatedTemplate?: CategoryTemplate }> {
+    if (!this.memoryRepo) {
+      return { proposal: null };
+    }
+    const res = await approveTemplateProposal(proposalId, this.memoryRepo, settings);
+    const nextSettings = Object.keys(res.settingsPatch).length > 0
+      ? updateSettings(res.settingsPatch)
+      : settings;
+    if (nextSettings.memoryAutoMirrorEnabled && this.mirrorWriter) {
+      await this.mirrorWriter.syncMirror(this.memoryRepo, nextSettings);
+    }
+    return { proposal: res.proposal, updatedTemplate: res.updatedTemplate };
+  }
+
+  async rejectProposal(
+    proposalId: number,
+    settings: PluginSettings,
+  ): Promise<TemplateProposalRecord | null> {
+    if (!this.memoryRepo) return null;
+    const rejected = await rejectTemplateProposal(proposalId, this.memoryRepo);
+    if (settings.memoryAutoMirrorEnabled && this.mirrorWriter) {
+      await this.mirrorWriter.syncMirror(this.memoryRepo, settings);
+    }
+    return rejected;
+  }
+
+  async getTemplateHistory(templateId: string): Promise<TemplateVersionRecord[]> {
+    if (!this.memoryRepo) return [];
+    return await this.memoryRepo.getTemplateHistory(templateId);
+  }
+
+  async rollbackTemplate(
+    templateId: string,
+    version: number,
+    settings: PluginSettings,
+    updateSettings: (partial: Partial<PluginSettings>) => PluginSettings,
+  ): Promise<CategoryTemplate | undefined> {
+    if (!this.memoryRepo) return undefined;
+    const res = await rollbackTemplateVersion(templateId, version, this.memoryRepo, settings);
+    const nextSettings = Object.keys(res.settingsPatch).length > 0
+      ? updateSettings(res.settingsPatch)
+      : settings;
+    if (nextSettings.memoryAutoMirrorEnabled && this.mirrorWriter) {
+      await this.mirrorWriter.syncMirror(this.memoryRepo, nextSettings);
+    }
+    return res.restored;
+  }
+
+  async recordSavedTemplateVersion(
+    template: CategoryTemplate,
+    settings: PluginSettings,
+  ): Promise<void> {
+    if (!this.memoryRepo || !settings.memoryEnabled) return;
+    await this.memoryRepo.saveTemplateVersion({
+      templateId: template.id,
+      schemaJson: JSON.stringify(template),
+      source: "user",
+      createdAt: new Date().toISOString(),
+      activate: true,
+    });
+    if (settings.memoryAutoMirrorEnabled && this.mirrorWriter) {
+      await this.mirrorWriter.syncMirror(this.memoryRepo, settings);
+    }
+  }
+
+  async exportMemoryMirror(
+    settings: PluginSettings,
+  ): Promise<{ dirsWritten: string[]; filesWritten: number }> {
+    if (!this.memoryRepo || !this.mirrorWriter) {
+      return { dirsWritten: [], filesWritten: 0 };
+    }
+    return await this.mirrorWriter.syncMirror(this.memoryRepo, settings);
+  }
+
+  private async executeBatch(
+    attachments: Zotero.Item[],
+    options: RecognizeItemsOptions,
+  ): Promise<void> {
+    const settings = this.getSettings();
+    const pipeline = new RecognitionPipeline({ fetchImpl: this.fetchImpl });
+    const abortController = new AbortController();
+    this.activeAbort = abortController;
+
+    let paused = false;
+    const queue = new RecognitionQueue({
+      maxConcurrency: settings.maxConcurrency,
+      requestIntervalMs: settings.requestIntervalMs,
+      onProgress: (progress: QueueProgress) => {
+        if (!options.silent) {
+          this.progress.updateFromQueue(progress);
+        }
+      },
+      onRateLimited: info => {
+        if (!options.silent) {
+          this.progress.showRateLimitCountdown(info.itemKey, info.retryAfterMs, info.attempt);
+        }
+      },
+      onTaskError: (task, error) => {
+        this.logError(
+          error instanceof Error
+            ? error
+            : new Error(`Recognition failed for ${task.title ?? task.itemKey}: ${String(error)}`),
+        );
+      },
+    });
+    this.activeQueue = queue;
+
+    if (!options.silent) {
+      this.progress.start(undefined, undefined, {
+        onPauseToggle: () => {
+          paused = !paused;
+          if (paused) queue.pause();
+          else queue.resume();
+          return paused;
+        },
+        onCancel: () => {
+          this.cancelActive();
+        },
+      });
+    }
+
+    try {
+      const signalType = abortController.signal.constructor as typeof AbortSignal;
+      const tasks = attachments.map(attachment => ({
+        itemKey: attachment.key,
+        title: attachment.attachmentFilename || attachment.getField?.("title") || attachment.key,
+        run: async (taskSignal: AbortSignal): Promise<RecognitionResult> => {
+          const combinedSignal = typeof signalType.any === "function"
+            ? signalType.any([abortController.signal, taskSignal])
+            : taskSignal;
+          return await this.processAttachment(
+            attachment,
+            pipeline,
+            settings,
+            options,
+            combinedSignal,
+          );
+        },
+      }));
+
+      queue.enqueue(tasks);
+      await queue.waitForIdle();
+      const summary = queue.getProgress();
+
+      if (!options.silent) {
+        this.progress.complete({
+          succeeded: summary.succeeded,
+          needsReview: summary.needsReview,
+          skipped: summary.skipped,
+          failed: summary.failed,
+          cancelled: summary.cancelled || abortController.signal.aborted,
+        });
+      }
+    } catch (error) {
+      if (abortController.signal.aborted) {
+        const summary = queue.getProgress();
+        if (!options.silent) {
+          this.progress.complete({
+            succeeded: summary.succeeded,
+            needsReview: summary.needsReview,
+            skipped: summary.skipped,
+            failed: summary.failed,
+            cancelled: true,
+          });
+        }
+      } else {
+        const message = error instanceof Error ? error.message : String(error);
+        this.logError(error instanceof Error ? error : new Error(message));
+        if (!options.silent) this.progress.fail(message);
+      }
+    } finally {
+      if (this.activeQueue === queue) this.activeQueue = undefined;
+      if (this.activeAbort === abortController) this.activeAbort = undefined;
+    }
+  }
+
+  private async processAttachment(
+    attachment: Zotero.Item,
+    pipeline: RecognitionPipeline,
+    settings: PluginSettings,
+    options: RecognizeItemsOptions,
+    signal: AbortSignal,
+  ): Promise<RecognitionResult> {
+    let parentItem: Zotero.Item | false = false;
+    if (typeof attachment.parentItemID === "number" && attachment.parentItemID > 0) {
+      parentItem = await this.getItemById(attachment.parentItemID);
+    }
+
+    const extracted = await this.extractPdfData(attachment);
+    const collectionIds = (parentItem ? parentItem.getCollections?.() : attachment.getCollections?.()) ?? [];
+    const collectionKeys = collectionIds
+      .map(id => this.getCollectionKeyById(id))
+      .filter((key): key is string => Boolean(key));
+
+    const forcedSet = new Set(parseCollectionKeyList(settings.forcedCollectionKeys));
+    const inForcedCollection = collectionKeys.some(key => forcedSet.has(key));
+
+    let memoryNotes: MemoryNoteRecord[] | undefined;
+    if (settings.memoryEnabled && settings.memoryInjectTopK > 0 && this.memoryRepo) {
+      try {
+        memoryNotes = await this.memoryRepo.getRelevantMemoryNotes({
+          category: options.targetCategory,
+          limit: settings.memoryInjectTopK,
+        });
+      } catch (err) {
+        this.logError(err instanceof Error ? err : new Error(String(err)));
+      }
+    }
+
+    const input: RecognitionInput = {
+      itemKey: attachment.key,
+      filename: extracted.filename,
+      existingTitle: parentItem ? parentItem.getField("title") : attachment.getField?.("title"),
+      existingExtra: parentItem ? parentItem.getField("extra") : undefined,
+      collectionKeys,
+      forceReport: Boolean(options.forceReport || options.forceVlm || options.targetCategory || inForcedCollection),
+      forceVlm: options.forceVlm,
+      targetCategory: options.targetCategory,
+      memoryNotes,
+      fileHash: extracted.fileHash,
+      pdfBytes: extracted.pdfBytes,
+      extractedText: extracted.textSnippet,
+      pageCount: extracted.pageCount,
+      renderPages: maxPages => this.renderPages(attachment, maxPages),
+    };
+
+    const result = await pipeline.recognize(input, settings, {
+      signal,
+      onEvent: (event: PipelineEvent) => {
+        if (options.silent) return;
+        if (event.type === "vlm-fallback") {
+          this.progress.showVlmFallback(extracted.filename);
+        } else if (event.type === "rate-limited") {
+          this.progress.showRateLimitCountdown(extracted.filename, event.retryAfterMs, event.attempt);
+        }
+      },
+    });
+
+    const writeOutput = await this.itemWriter.applyRecognitionResult(attachment, result, settings, {
+      forceOverwrite: Boolean(options.forceReport || options.forceVlm || options.targetCategory),
+    });
+
+    if (
+      settings.memoryEnabled
+      && this.memoryRepo
+      && result.outcome === "recognized"
+      && result.metadata
+    ) {
+      try {
+        await this.memoryRepo.recordExtraction({
+          itemKey: writeOutput.parentItem?.key || attachment.key,
+          fileSha256: extracted.fileHash,
+          filename: extracted.filename,
+          category: result.metadata.category,
+          subtype: result.metadata.subtype,
+          institution: result.metadata.institution,
+          confidence: result.metadata.confidence,
+          method: result.metadata.method,
+          status: result.metadata.status,
+          l1HintsJson: JSON.stringify(result.l1Hints ?? {}),
+          rawLlmJson: result.rawLlmResponse ?? "",
+          normalizedJson: JSON.stringify(result.metadata),
+          suggestionsJson: JSON.stringify(result.metadata.schemaSuggestions ?? []),
+          createdAt: new Date().toISOString(),
+        });
+        if (settings.memoryAutoMirrorEnabled && this.mirrorWriter) {
+          await this.mirrorWriter.syncMirror(this.memoryRepo, settings);
+        }
+      } catch (err) {
+        this.logError(err instanceof Error ? err : new Error(String(err)));
+      }
+    }
+
+    return result;
+  }
+
+  private async resolvePdfAttachments(items: Zotero.Item[]): Promise<Zotero.Item[]> {
+    const result: Zotero.Item[] = [];
+    const seenKeys = new Set<string>();
+
+    const addAttachment = (att: Zotero.Item | false | undefined) => {
+      if (!att || att.deleted) return;
+      if (!att.isAttachment?.() || !att.isPDFAttachment?.()) return;
+      if (seenKeys.has(att.key)) return;
+      seenKeys.add(att.key);
+      result.push(att);
+    };
+
+    for (const item of items) {
+      if (!item || item.deleted) continue;
+      if (item.isAttachment?.()) {
+        addAttachment(item);
+        continue;
+      }
+      if (typeof item.getBestAttachment === "function") {
+        const best = await item.getBestAttachment();
+        if (best && best.isPDFAttachment?.()) {
+          addAttachment(best);
+          continue;
+        }
+      }
+      const attachmentIds = item.getAttachments?.() ?? [];
+      if (attachmentIds.length > 0) {
+        const children = await this.getItemsByIds(attachmentIds);
+        for (const child of children) {
+          if (child.isPDFAttachment?.()) {
+            addAttachment(child);
+            break;
+          }
+        }
+      }
+    }
+
+    return result;
+  }
+
+  private async collectCollectionPdfAttachments(
+    collection: Zotero.Collection,
+    options: RecognizeCollectionOptions,
+  ): Promise<Zotero.Item[]> {
+    const visitedCollections = new Set<string>();
+    const collectedItems: Zotero.Item[] = [];
+
+    const visit = (current: Zotero.Collection) => {
+      if (visitedCollections.has(current.key)) return;
+      visitedCollections.add(current.key);
+      for (const item of current.getChildItems()) {
+        if (options.onlyUnprocessed) {
+          let extra = "";
+          try {
+            extra = item.getField("extra") || "";
+          } catch {
+            extra = "";
+          }
+          const parsed = parseExtraReportFields(extra);
+          if (!isUnprocessedStatus(parsed.status)) continue;
+        }
+        collectedItems.push(item);
+      }
+      if (options.recursive) {
+        for (const childCol of current.getChildCollections?.() ?? []) {
+          visit(childCol);
+        }
+      }
+    };
+
+    visit(collection);
+    return await this.resolvePdfAttachments(collectedItems);
+  }
+}

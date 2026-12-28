@@ -1,0 +1,340 @@
+<vbox xmlns="http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul"
+      xmlns:html="http://www.w3.org/1999/xhtml"
+      id="zotero-report-meta-preferences"
+      onload="Zotero.ZoteroReportMetaPrefsPane?.bindWindow(this.ownerDocument.defaultView)">
+  <linkset>
+    <html:link rel="localization" href="zotero-report-meta-addon.ftl" />
+  </linkset>
+
+  <groupbox>
+    <label><html:h2 data-l10n-id="zotero-report-meta-prefs-automation" /></label>
+
+    <html:label>
+      <html:input id="zrm-pref-auto-enabled" type="checkbox"
+                  preference="extensions.zotero-report-meta.autoEnabled" />
+      <html:span data-l10n-id="zotero-report-meta-prefs-auto-enabled" />
+    </html:label>
+
+    <vbox>
+      <html:label for="zrm-pref-settle-delay" data-l10n-id="zotero-report-meta-prefs-settle-delay" />
+      <html:input id="zrm-pref-settle-delay" type="number" min="0" step="100"
+                  preference="extensions.zotero-report-meta.settleDelayMs" />
+    </vbox>
+
+    <vbox>
+      <html:label for="zrm-pref-excluded-collections" data-l10n-id="zotero-report-meta-prefs-excluded-collections" />
+      <html:input id="zrm-pref-excluded-collections" type="text"
+                  preference="extensions.zotero-report-meta.excludedCollectionKeys" />
+    </vbox>
+
+    <vbox>
+      <html:label for="zrm-pref-forced-collections" data-l10n-id="zotero-report-meta-prefs-forced-collections" />
+      <html:input id="zrm-pref-forced-collections" type="text"
+                  preference="extensions.zotero-report-meta.forcedCollectionKeys" />
+    </vbox>
+  </groupbox>
+
+  <groupbox>
+    <label><html:h2 data-l10n-id="zotero-report-meta-prefs-recognition" /></label>
+
+    <hbox align="center">
+      <label id="zrm-recognition-mode-label" control="zrm-pref-recognition-mode"
+             data-l10n-id="zotero-report-meta-prefs-recognition-mode" />
+      <menulist id="zrm-pref-recognition-mode" value="text-first-vlm-fallback"
+                aria-labelledby="zrm-recognition-mode-label"
+                preference="extensions.zotero-report-meta.recognitionMode">
+        <menupopup>
+          <menuitem value="text-first-vlm-fallback" data-l10n-id="zotero-report-meta-prefs-mode-text-first-vlm" />
+          <menuitem value="multimodal-always" data-l10n-id="zotero-report-meta-prefs-mode-multimodal-always" />
+          <menuitem value="text-only" data-l10n-id="zotero-report-meta-prefs-mode-text-only" />
+        </menupopup>
+      </menulist>
+    </hbox>
+
+    <vbox>
+      <html:label for="zrm-pref-confidence-threshold" data-l10n-id="zotero-report-meta-prefs-confidence-threshold" />
+      <html:input id="zrm-pref-confidence-threshold" type="number" min="0" max="1" step="0.05"
+                  preference="extensions.zotero-report-meta.confidenceThreshold" />
+    </vbox>
+  </groupbox>
+
+  <groupbox>
+    <label><html:h2 data-l10n-id="zotero-report-meta-prefs-text-provider" /></label>
+
+    <hbox align="center">
+      <label id="zrm-text-provider-type-label" control="zrm-pref-text-provider-type"
+             data-l10n-id="zotero-report-meta-prefs-provider-type" />
+      <menulist id="zrm-pref-text-provider-type" value="openai-compatible"
+                aria-labelledby="zrm-text-provider-type-label"
+                preference="extensions.zotero-report-meta.textProviderType">
+        <menupopup>
+          <menuitem value="openai-compatible" data-l10n-id="zotero-report-meta-prefs-provider-openai" />
+          <menuitem value="gemini" data-l10n-id="zotero-report-meta-prefs-provider-gemini" />
+        </menupopup>
+      </menulist>
+    </hbox>
+
+    <vbox>
+      <html:label for="zrm-pref-text-base-url" data-l10n-id="zotero-report-meta-prefs-base-url" />
+      <html:input id="zrm-pref-text-base-url" type="url"
+                  preference="extensions.zotero-report-meta.textBaseUrl" />
+    </vbox>
+
+    <vbox>
+      <html:label for="zrm-pref-text-model" data-l10n-id="zotero-report-meta-prefs-model" />
+      <html:input id="zrm-pref-text-model" type="text"
+                  preference="extensions.zotero-report-meta.textModel" />
+    </vbox>
+
+    <vbox>
+      <html:label for="zrm-pref-text-api-key" data-l10n-id="zotero-report-meta-prefs-api-key" />
+      <html:input id="zrm-pref-text-api-key" type="password"
+                  preference="extensions.zotero-report-meta.textApiKey" />
+    </vbox>
+  </groupbox>
+
+  <groupbox>
+    <label><html:h2 data-l10n-id="zotero-report-meta-prefs-vlm-provider" /></label>
+
+    <html:label>
+      <html:input id="zrm-pref-vlm-same-as-text" type="checkbox"
+                  preference="extensions.zotero-report-meta.vlmSameAsText" />
+      <html:span data-l10n-id="zotero-report-meta-prefs-vlm-same-as-text" />
+    </html:label>
+
+    <hbox align="center">
+      <label id="zrm-vlm-provider-type-label" control="zrm-pref-vlm-provider-type"
+             data-l10n-id="zotero-report-meta-prefs-provider-type" />
+      <menulist id="zrm-pref-vlm-provider-type" value="openai-compatible"
+                aria-labelledby="zrm-vlm-provider-type-label"
+                preference="extensions.zotero-report-meta.vlmProviderType">
+        <menupopup>
+          <menuitem value="openai-compatible" data-l10n-id="zotero-report-meta-prefs-provider-openai" />
+          <menuitem value="gemini" data-l10n-id="zotero-report-meta-prefs-provider-gemini" />
+        </menupopup>
+      </menulist>
+    </hbox>
+
+    <vbox>
+      <html:label for="zrm-pref-vlm-base-url" data-l10n-id="zotero-report-meta-prefs-base-url" />
+      <html:input id="zrm-pref-vlm-base-url" type="url"
+                  preference="extensions.zotero-report-meta.vlmBaseUrl" />
+    </vbox>
+
+    <vbox>
+      <html:label for="zrm-pref-vlm-model" data-l10n-id="zotero-report-meta-prefs-model" />
+      <html:input id="zrm-pref-vlm-model" type="text"
+                  preference="extensions.zotero-report-meta.vlmModel" />
+    </vbox>
+
+    <vbox>
+      <html:label for="zrm-pref-vlm-api-key" data-l10n-id="zotero-report-meta-prefs-api-key" />
+      <html:input id="zrm-pref-vlm-api-key" type="password"
+                  preference="extensions.zotero-report-meta.vlmApiKey" />
+    </vbox>
+
+    <hbox align="center">
+      <html:span id="zrm-connection-status" role="status" data-l10n-id="zotero-report-meta-conn-idle" />
+      <spacer flex="1" />
+      <html:button id="zrm-btn-test-connection" type="button"
+                   data-l10n-id="zotero-report-meta-prefs-test-connection" />
+    </hbox>
+  </groupbox>
+
+  <groupbox>
+    <label><html:h2 data-l10n-id="zotero-report-meta-prefs-postprocess" /></label>
+
+    <html:label>
+      <html:input id="zrm-pref-auto-abstract" type="checkbox"
+                  preference="extensions.zotero-report-meta.autoExtractAbstract" />
+      <html:span data-l10n-id="zotero-report-meta-prefs-auto-abstract" />
+    </html:label>
+
+    <html:label>
+      <html:input id="zrm-pref-auto-normalize" type="checkbox"
+                  preference="extensions.zotero-report-meta.autoNormalizeEntities" />
+      <html:span data-l10n-id="zotero-report-meta-prefs-auto-normalize" />
+    </html:label>
+
+    <html:label>
+      <html:input id="zrm-pref-auto-tags" type="checkbox"
+                  preference="extensions.zotero-report-meta.autoTaggingEnabled" />
+      <html:span data-l10n-id="zotero-report-meta-prefs-auto-tags" />
+    </html:label>
+
+    <html:label>
+      <html:input id="zrm-pref-auto-rename" type="checkbox"
+                  preference="extensions.zotero-report-meta.autoRenameEnabled" />
+      <html:span data-l10n-id="zotero-report-meta-prefs-auto-rename" />
+    </html:label>
+
+    <vbox>
+      <html:label for="zrm-pref-rename-template" data-l10n-id="zotero-report-meta-prefs-rename-template" />
+      <html:input id="zrm-pref-rename-template" type="text"
+                  preference="extensions.zotero-report-meta.renameTemplate" />
+    </vbox>
+
+    <vbox>
+      <html:label for="zrm-pref-rename-max-length" data-l10n-id="zotero-report-meta-prefs-rename-max-length" />
+      <html:input id="zrm-pref-rename-max-length" type="number" min="20" max="240" step="1"
+                  preference="extensions.zotero-report-meta.renameMaxLength" />
+    </vbox>
+  </groupbox>
+
+  <groupbox>
+    <label><html:h2 data-l10n-id="zotero-report-meta-prefs-performance" /></label>
+
+    <vbox>
+      <html:label for="zrm-pref-max-concurrency" data-l10n-id="zotero-report-meta-prefs-max-concurrency" />
+      <html:input id="zrm-pref-max-concurrency" type="number" min="1" max="10" step="1"
+                  preference="extensions.zotero-report-meta.maxConcurrency" />
+    </vbox>
+
+    <vbox>
+      <html:label for="zrm-pref-request-interval" data-l10n-id="zotero-report-meta-prefs-request-interval" />
+      <html:input id="zrm-pref-request-interval" type="number" min="0" step="100"
+                  preference="extensions.zotero-report-meta.requestIntervalMs" />
+    </vbox>
+  </groupbox>
+
+  <groupbox>
+    <label><html:h2 data-l10n-id="zotero-report-meta-prefs-aliases" /></label>
+
+    <vbox>
+      <html:label for="zrm-pref-custom-institutions" data-l10n-id="zotero-report-meta-prefs-custom-institutions" />
+      <html:textarea id="zrm-pref-custom-institutions" rows="4"
+                     preference="extensions.zotero-report-meta.customInstitutionAliasesJson" />
+    </vbox>
+
+    <vbox>
+      <html:label for="zrm-pref-custom-sectors" data-l10n-id="zotero-report-meta-prefs-custom-sectors" />
+      <html:textarea id="zrm-pref-custom-sectors" rows="4"
+                     preference="extensions.zotero-report-meta.customSectorAliasesJson" />
+    </vbox>
+  </groupbox>
+
+  <groupbox>
+    <label><html:h2 data-l10n-id="zotero-report-meta-prefs-categories" /></label>
+    <html:p data-l10n-id="zotero-report-meta-prefs-categories-desc" />
+
+    <hbox align="center" style="flex-wrap: wrap; gap: 6px;">
+      <html:button id="zrm-btn-add-preset-expert" type="button"
+                   data-l10n-id="zotero-report-meta-prefs-preset-expert" />
+      <html:button id="zrm-btn-add-preset-bp" type="button"
+                   data-l10n-id="zotero-report-meta-prefs-preset-bp" />
+      <html:button id="zrm-btn-new-template" type="button"
+                   data-l10n-id="zotero-report-meta-prefs-new-template" />
+      <spacer flex="1" />
+      <html:button id="zrm-btn-sync-saved-searches" type="button"
+                   data-l10n-id="zotero-report-meta-prefs-sync-searches" />
+      <html:span id="zrm-saved-search-status" role="status" />
+    </hbox>
+
+    <vbox style="margin-top: 8px; padding: 8px; border: 1px solid rgba(128,128,128,0.28); border-radius: 4px;">
+      <hbox align="center" style="gap: 8px;">
+        <html:label for="zrm-template-select" data-l10n-id="zotero-report-meta-prefs-select-template" />
+        <html:select id="zrm-template-select" style="flex: 1;" />
+        <html:button id="zrm-btn-save-template" type="button"
+                     data-l10n-id="zotero-report-meta-prefs-save-template" />
+        <html:button id="zrm-btn-rollback-template" type="button"
+                     data-l10n-id="zotero-report-meta-prefs-rollback-template" />
+        <html:button id="zrm-btn-delete-template" type="button"
+                     data-l10n-id="zotero-report-meta-prefs-delete-template" />
+      </hbox>
+      <html:span id="zrm-tpl-version-status" style="font-size: 11px; opacity: 0.8;" />
+
+      <html:div style="display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 6px;">
+        <vbox>
+          <html:label for="zrm-tpl-id" data-l10n-id="zotero-report-meta-prefs-tpl-id" />
+          <html:input id="zrm-tpl-id" type="text" placeholder="e.g. expert_call" />
+        </vbox>
+        <vbox>
+          <html:label for="zrm-tpl-label" data-l10n-id="zotero-report-meta-prefs-tpl-label" />
+          <html:input id="zrm-tpl-label" type="text" placeholder="e.g. 专家访谈纪要" />
+        </vbox>
+        <vbox>
+          <html:label for="zrm-tpl-tag-prefix" data-l10n-id="zotero-report-meta-prefs-tpl-tag-prefix" />
+          <html:input id="zrm-tpl-tag-prefix" type="text" placeholder="e.g. 研报/专家纪要" />
+        </vbox>
+        <vbox>
+          <html:label for="zrm-tpl-item-type" data-l10n-id="zotero-report-meta-prefs-tpl-item-type" />
+          <html:select id="zrm-tpl-item-type">
+            <html:option value="report">report</html:option>
+            <html:option value="document">document</html:option>
+            <html:option value="presentation">presentation</html:option>
+            <html:option value="interview">interview</html:option>
+          </html:select>
+        </vbox>
+      </html:div>
+
+      <vbox style="margin-top: 4px;">
+        <html:label for="zrm-tpl-description" data-l10n-id="zotero-report-meta-prefs-tpl-description" />
+        <html:input id="zrm-tpl-description" type="text" />
+      </vbox>
+
+      <vbox style="margin-top: 4px;">
+        <html:label for="zrm-tpl-subtypes" data-l10n-id="zotero-report-meta-prefs-tpl-subtypes" />
+        <html:input id="zrm-tpl-subtypes" type="text" placeholder="expert_interview, management_call" />
+      </vbox>
+
+      <hbox align="center" style="margin-top: 6px;">
+        <html:label data-l10n-id="zotero-report-meta-prefs-tpl-fields" />
+        <spacer flex="1" />
+        <html:button id="zrm-btn-add-field" type="button"
+                     data-l10n-id="zotero-report-meta-prefs-add-field" />
+      </hbox>
+      <html:div id="zrm-tpl-fields-container" style="display: flex; flex-direction: column; gap: 4px; margin-top: 4px;" />
+    </vbox>
+
+    <vbox style="margin-top: 8px;">
+      <html:label for="zrm-pref-custom-categories" data-l10n-id="zotero-report-meta-prefs-custom-categories-json" />
+      <html:textarea id="zrm-pref-custom-categories" rows="5"
+                     preference="extensions.zotero-report-meta.customCategoryTemplatesJson" />
+    </vbox>
+  </groupbox>
+
+  <groupbox>
+    <label><html:h2 data-l10n-id="zotero-report-meta-prefs-memory" /></label>
+    <html:p data-l10n-id="zotero-report-meta-prefs-memory-desc" />
+
+    <html:label>
+      <html:input id="zrm-pref-memory-enabled" type="checkbox"
+                  preference="extensions.zotero-report-meta.memoryEnabled" />
+      <html:span data-l10n-id="zotero-report-meta-prefs-memory-enabled" />
+    </html:label>
+
+    <html:label>
+      <html:input id="zrm-pref-memory-auto-mirror" type="checkbox"
+                  preference="extensions.zotero-report-meta.memoryAutoMirrorEnabled" />
+      <html:span data-l10n-id="zotero-report-meta-prefs-memory-auto-mirror" />
+    </html:label>
+
+    <vbox>
+      <html:label for="zrm-pref-memory-export-dir" data-l10n-id="zotero-report-meta-prefs-memory-export-dir" />
+      <html:input id="zrm-pref-memory-export-dir" type="text"
+                  placeholder="可选，例如 C:\Users\...\ObsidianVault\ZoteroReports"
+                  preference="extensions.zotero-report-meta.memoryCustomExportDir" />
+    </vbox>
+
+    <vbox>
+      <html:label for="zrm-pref-memory-topk" data-l10n-id="zotero-report-meta-prefs-memory-topk" />
+      <html:input id="zrm-pref-memory-topk" type="number" min="0" max="30" step="1"
+                  preference="extensions.zotero-report-meta.memoryInjectTopK" />
+    </vbox>
+
+    <hbox align="center" style="flex-wrap: wrap; gap: 6px; margin-top: 6px;">
+      <html:button id="zrm-btn-run-reflection" type="button"
+                   data-l10n-id="zotero-report-meta-prefs-run-reflection" />
+      <html:button id="zrm-btn-export-mirror" type="button"
+                   data-l10n-id="zotero-report-meta-prefs-export-mirror" />
+      <html:button id="zrm-btn-refresh-proposals" type="button"
+                   data-l10n-id="zotero-report-meta-prefs-refresh-proposals" />
+      <html:span id="zrm-memory-status" role="status" />
+    </hbox>
+
+    <vbox style="margin-top: 8px;">
+      <html:label data-l10n-id="zotero-report-meta-prefs-proposals-header" />
+      <html:div id="zrm-proposals-container" style="display: flex; flex-direction: column; gap: 6px; margin-top: 4px;" />
+    </vbox>
+  </groupbox>
+</vbox>
