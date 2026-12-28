@@ -237,6 +237,7 @@ function createMockProgress(): ProgressController & {
     updateProgress: vi.fn(),
     updateFromQueue: vi.fn(),
     showVlmFallback: vi.fn(),
+    showNamingSummary: vi.fn(),
     showRateLimitCountdown: vi.fn(),
     complete: vi.fn(),
     fail: vi.fn(),
@@ -409,6 +410,70 @@ function geminiJsonResponse(payload: Record<string, unknown>): Response {
 describe("Zotero Report Meta end-to-end integration flow", () => {
   afterEach(() => {
     vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  test("uses the final title for Zotero and memory, then reapplies edited rules locally without an API request", async () => {
+    const env = createIntegrationHost({ memoryAutoMirrorEnabled: false, recognitionMode: "text-only" });
+    const memoryRepo = new InMemoryReportMemoryRepository();
+    const attachment = createMockItem({
+      id: 500, itemType: "attachment", isAttachment: true, isPDF: true,
+      attachmentFilename: "download.pdf", fields: { title: "download" },
+    });
+    env.items.set(500, attachment);
+    const nativeName = vi.fn((parent: Zotero.Item) => {
+      expect(attachment.parentItemID).toBe(parent.id);
+      return `2026 - ${parent.getField("title")}`;
+    });
+    vi.stubGlobal("Zotero", { Attachments: {
+      shouldAutoRenameAttachment: () => true,
+      getFileBaseNameFromItem: nativeName,
+      getCorrectFileExtension: () => "pdf",
+    } });
+    const fetchImpl = vi.fn(async () => openAiJsonResponse({
+      category: "sellside_cn", subtype: "晨报", title: "晨报（12-25）", shortTitle: "晨报",
+      authors: [], institution: "CITIC Securities", date: "2026/12/25",
+      language: "zh-CN", abstractNote: "市场概况", confidence: 0.95,
+    }));
+    const extractPdfData = vi.fn(async () => ({ filename: "download.pdf", textSnippet: "中信证券晨报".repeat(80) }));
+    const progress = createMockProgress();
+    const addon = createAddonRuntime({
+      host: env.host, itemWriter: env.itemWriter, memoryRepo, progress,
+      fetchImpl, extractPdfData,
+    });
+    await addon.onStartup({
+      id: "zotero-report-meta@zotero.local", version: "0.1.2", rootURI: "chrome://zotero-report-meta/",
+    });
+    await env.emitItemAdded([500]);
+    await vi.waitFor(async () => expect(await memoryRepo.getRecentExtractions()).toHaveLength(1));
+    const parent = env.items.get(attachment.parentItemID as number)!;
+    expect(parent.getField("title")).toBe("中信证券晨报 12-25");
+    expect(attachment.attachmentFilename).toBe("2026 - 中信证券晨报 12-25.pdf");
+    expect(attachment.getField("title")).toBe("PDF");
+    const record = await memoryRepo.getLatestExtractionForItem(parent.key);
+    expect(record?.rawLlmJson).toContain("晨报（12-25）");
+    expect(JSON.parse(record!.normalizedJson)).toMatchObject({ title: "中信证券晨报 12-25", subtype: "morning_note" });
+
+    env.prefsMap.set(`${PREFS_PREFIX}.titleRulesJson`, JSON.stringify([
+      { match: { subtype: "morning_note" }, template: "{institution}晨报（{date}）" },
+    ]));
+    parent._state.attachments = [attachment.id];
+    const menu = env.menus.get("zotero-report-meta-item-menu")?.menus[0];
+    if (!menu || !("menus" in menu)) throw new Error("Missing report menu");
+    const action = menu.menus?.find(m => "l10nID" in m && m.l10nID === "zotero-report-meta-menu-rename-attachments");
+    if (!action || !("onCommand" in action)) throw new Error("Missing local naming action");
+    const context = {
+      menuElem: createMockMenuElem(), items: [parent, attachment], setVisible: vi.fn(),
+    } as unknown as _ZoteroTypes.MenuManager.LibraryMenuContext;
+    menu.onShowing?.({} as Event, context);
+    action.onShowing?.({} as Event, context);
+    action.onCommand?.({} as Event, context);
+    await vi.waitFor(() => expect(attachment.attachmentFilename).toBe("2026 - 中信证券晨报（2026-12-25）.pdf"));
+    expect(nativeName).toHaveBeenCalledTimes(2);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(extractPdfData).toHaveBeenCalledTimes(1);
+    expect(progress.showNamingSummary).toHaveBeenCalledWith({ changed: 1, unchanged: 0, failed: 0 });
+    await addon.onShutdown();
   });
 
   test("recognizes all 5 report categories via AutoWatcher -> Pipeline -> Writer -> Columns -> ItemPaneSection", async () => {
@@ -996,7 +1061,7 @@ describe("Zotero Report Meta end-to-end integration flow", () => {
     const env = createIntegrationHost({
       autoNormalizeEntities: true,
       autoTaggingEnabled: true,
-      autoRenameEnabled: true,
+      renameMode: "template",
       renameTemplate: "[{date}][{institution}]{entity}-{shortTitle}",
       renameMaxLength: 80,
     });
@@ -1402,7 +1467,7 @@ describe("Zotero Report Meta end-to-end integration flow", () => {
     };
 
     const env = createIntegrationHost({
-      autoRenameEnabled: true,
+      renameMode: "template",
       renameTemplate: "[{date}][{institution}]{field_speaker}-{shortTitle}",
       customCategoryTemplatesJson: JSON.stringify([expertPreset]),
     });

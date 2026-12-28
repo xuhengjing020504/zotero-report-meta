@@ -57,6 +57,7 @@ export type RecognitionMode =
   | "text-only";
 
 export type ProviderType = "openai-compatible" | "gemini";
+export type RenameMode = "zotero" | "template" | "off";
 
 export type RecognitionMethod =
   | "heuristic-only"
@@ -302,7 +303,8 @@ export interface PluginSettings {
   autoExtractAbstract: boolean;
   autoNormalizeEntities: boolean;
   autoTaggingEnabled: boolean;
-  autoRenameEnabled: boolean;
+  titleRulesJson: string;
+  renameMode: RenameMode;
   renameTemplate: string;
   renameMaxLength: number;
   maxConcurrency: number;

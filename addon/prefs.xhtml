@@ -162,19 +162,34 @@
       <html:span data-l10n-id="zotero-report-meta-prefs-auto-tags" />
     </html:label>
 
-    <html:label>
-      <html:input id="zrm-pref-auto-rename" type="checkbox"
-                  preference="extensions.zotero-report-meta.autoRenameEnabled" />
-      <html:span data-l10n-id="zotero-report-meta-prefs-auto-rename" />
-    </html:label>
-
     <vbox>
+      <html:label for="zrm-pref-title-rules" data-l10n-id="zotero-report-meta-prefs-title-rules" />
+      <html:p id="zrm-title-rules-hint" data-l10n-id="zotero-report-meta-prefs-title-rules-hint" />
+      <html:textarea id="zrm-pref-title-rules" rows="9" spellcheck="false"
+                     style="font-family: monospace;" aria-describedby="zrm-title-rules-hint zrm-title-rules-error"
+                     preference="extensions.zotero-report-meta.titleRulesJson" />
+      <html:span id="zrm-title-rules-error" role="alert" hidden="hidden"
+                 data-l10n-id="zotero-report-meta-prefs-title-rules-error" />
+      <html:span id="zrm-title-rules-detail" />
+    </vbox>
+
+    <hbox align="center">
+      <label id="zrm-rename-mode-label" control="zrm-pref-rename-mode"
+             data-l10n-id="zotero-report-meta-prefs-rename-mode" />
+      <menulist id="zrm-pref-rename-mode" aria-labelledby="zrm-rename-mode-label"
+                preference="extensions.zotero-report-meta.renameMode">
+        <menupopup>
+          <menuitem value="zotero" data-l10n-id="zotero-report-meta-prefs-rename-zotero" />
+          <menuitem value="template" data-l10n-id="zotero-report-meta-prefs-rename-custom" />
+          <menuitem value="off" data-l10n-id="zotero-report-meta-prefs-rename-off" />
+        </menupopup>
+      </menulist>
+    </hbox>
+    <html:p data-l10n-id="zotero-report-meta-prefs-rename-hint" />
+    <vbox id="zrm-rename-template-settings">
       <html:label for="zrm-pref-rename-template" data-l10n-id="zotero-report-meta-prefs-rename-template" />
       <html:input id="zrm-pref-rename-template" type="text"
                   preference="extensions.zotero-report-meta.renameTemplate" />
-    </vbox>
-
-    <vbox>
       <html:label for="zrm-pref-rename-max-length" data-l10n-id="zotero-report-meta-prefs-rename-max-length" />
       <html:input id="zrm-pref-rename-max-length" type="number" min="20" max="240" step="1"
                   preference="extensions.zotero-report-meta.renameMaxLength" />

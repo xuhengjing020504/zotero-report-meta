@@ -1,5 +1,7 @@
-import { buildReportTags, MANAGED_TAG_PREFIXES } from "../core/normalizer/normalizer";
-import { formatReportFilename } from "../core/normalizer/renameTemplate";
+import { buildReportTags, MANAGED_TAG_PREFIXES, normalizeDate } from "../core/normalizer/normalizer";
+import type { NamingFields } from "../core/normalizer/namingFields";
+import { applyTitleRules, parseTitleRules } from "../core/normalizer/titleRules";
+import { isPrimaryPdf, namePrimaryPdf } from "./attachmentNaming";
 import {
   isLockedInExtra,
   mergeExtraReportFields,
@@ -24,6 +26,7 @@ import type {
 export interface ApplyRecognitionResultOutput {
   parentItem?: Zotero.Item;
   renamedTo?: string;
+  namingError?: Error;
 }
 
 export interface ReportItemWriterDeps {
@@ -31,6 +34,7 @@ export interface ReportItemWriterDeps {
   getItemById?: (id: number) => Promise<Zotero.Item | false>;
   getReportItemTypeId?: () => number | false;
   getItemTypeId?: (itemType: string) => number | false;
+  getPreviousFilename?: (parentKey: string) => Promise<string | undefined>;
   onUserCorrection?: (correction: Omit<UserCorrectionRecord, "id">) => void | Promise<void>;
 }
 
@@ -122,6 +126,7 @@ export class ReportItemWriter {
   private readonly createItem: (itemType: string) => Zotero.Item;
   private readonly getItemById: (id: number) => Promise<Zotero.Item | false>;
   private readonly getItemTypeId: (itemType: string) => number | false;
+  private readonly getPreviousFilename: ReportItemWriterDeps["getPreviousFilename"];
   private readonly onUserCorrection?: (correction: Omit<UserCorrectionRecord, "id">) => void | Promise<void>;
 
   constructor(deps: ReportItemWriterDeps = {}) {
@@ -135,6 +140,7 @@ export class ReportItemWriter {
         return typeof Zotero !== "undefined" ? Zotero.ItemTypes.getID(itemType) : false;
       });
     this.onUserCorrection = deps.onUserCorrection;
+    this.getPreviousFilename = deps.getPreviousFilename;
   }
 
   async applyRecognitionResult(
@@ -216,7 +222,8 @@ export class ReportItemWriter {
         this.inFlightWrites.add(parentItem.id);
       }
 
-      await parentItem.saveTx();
+      // Avoid a second, asynchronous rename from Zotero's parent-modify observer.
+      await parentItem.saveTx({ notifierData: { skipRenameFile: true } });
 
       if (typeof parentItem.id === "number") {
         idsToGuard.add(parentItem.id);
@@ -228,29 +235,60 @@ export class ReportItemWriter {
         await attachment.saveTx();
       }
 
-      let renamedTo: string | undefined;
-      if (settings.autoRenameEnabled && meta.status !== "locked") {
-        const targetFilename = formatReportFilename(meta, {
-          template: settings.renameTemplate,
-          maxLength: settings.renameMaxLength,
-          extension: ".pdf",
-        });
-        if (targetFilename && targetFilename !== attachment.attachmentFilename) {
-          const renamed = await attachment.renameAttachmentFile(targetFilename, false, true);
-          if (renamed === true) {
-            renamedTo = attachment.attachmentFilename || targetFilename;
-          }
-        }
+      if (meta.status === "locked" || meta.status === "failed") return { parentItem };
+      try {
+        if (settings.renameMode === "off" || !await isPrimaryPdf(parentItem, attachment)) return { parentItem };
+        const renamedTo = await namePrimaryPdf(
+          parentItem, attachment, meta, settings, isNewParent ? undefined : this.getPreviousFilename,
+        );
+        return { parentItem, ...(renamedTo ? { renamedTo } : {}) };
+      } catch (error) {
+        // The metadata was saved successfully even if the file was missing or in use.
+        return { parentItem, namingError: error instanceof Error ? error : new Error(String(error)) };
       }
-
-      return {
-        parentItem,
-        ...(renamedTo ? { renamedTo } : {}),
-      };
     } finally {
       for (const id of idsToGuard) {
         this.inFlightWrites.delete(id);
       }
+    }
+  }
+
+  async applySavedNamingRules(attachment: Zotero.Item, settings: PluginSettings): Promise<boolean> {
+    if (!attachment.parentItemID) return false;
+    const parent = await this.getItemById(attachment.parentItemID);
+    if (!parent || parent.deleted) return false;
+    const extra = parseExtraReportFields(parent.getField("extra") || "");
+    if (!extra.category || extra.status === "locked" || extra.status === "failed") return false;
+    if (!await isPrimaryPdf(parent, attachment)) return false;
+    const { rules, error } = parseTitleRules(settings.titleRulesJson);
+    if (error) throw new Error(`Invalid title rules: ${error}`);
+    const fields: NamingFields = {
+      ...extra,
+      category: extra.category,
+      subtype: extra.subtype ?? "",
+      title: parent.getField("title") || "",
+      shortTitle: parent.getField("shortTitle") || "",
+      institution: parent.getField("institution") || "",
+      date: normalizeDate(parent.getField("date") || ""),
+      seriesTitle: parent.getField("seriesTitle") || "",
+      reportNumber: parent.getField("reportNumber") || "",
+    };
+    const next = applyTitleRules(fields, rules, settings.customInstitutionAliasesJson);
+    this.inFlightWrites.add(parent.id);
+    this.inFlightWrites.add(attachment.id);
+    try {
+      const titleChanged = next.title !== fields.title || next.shortTitle !== fields.shortTitle;
+      if (titleChanged) {
+        if (next.title !== fields.title) parent.setField("title", next.title);
+        if (next.shortTitle !== fields.shortTitle) safeSetField(parent, "shortTitle", next.shortTitle);
+        await parent.saveTx({ notifierData: { skipRenameFile: true } });
+      }
+      const attachmentTitle = attachment.getField("title");
+      const renamed = await namePrimaryPdf(parent, attachment, next, settings, this.getPreviousFilename);
+      return titleChanged || Boolean(renamed) || attachment.getField("title") !== attachmentTitle;
+    } finally {
+      this.inFlightWrites.delete(parent.id);
+      this.inFlightWrites.delete(attachment.id);
     }
   }
 

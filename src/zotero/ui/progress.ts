@@ -152,6 +152,19 @@ export class ProgressController {
     session.window.startCloseTimer(COMPLETE_CLOSE_MS, true);
   }
 
+  showNamingSummary(counts: { changed: number; unchanged: number; failed: number }): void {
+    if (this.session && !this.session.finished) return;
+    this.start(
+      this.message("naming", "Report and PDF naming"),
+      this.message("naming-summary",
+        `Updated ${counts.changed}, unchanged ${counts.unchanged}, failed ${counts.failed}`, counts),
+    );
+    if (!this.session) return;
+    this.session.finished = true;
+    this.session.primary.setProgress(100);
+    this.session.window.startCloseTimer(counts.failed ? 10000 : 4000, true);
+  }
+
   fail(message: string): void {
     const session = this.session;
     if (!session || session.finished) return;

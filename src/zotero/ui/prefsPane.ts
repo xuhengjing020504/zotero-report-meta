@@ -1,3 +1,4 @@
+import { parseTitleRules } from "../../core/normalizer/titleRules";
 import {
   BUILT_IN_CATEGORY_FIELD_KEYS,
   isBuiltInCategory,
@@ -63,7 +64,6 @@ const BOOLEAN_FIELDS = [
   ["autoExtractAbstract", "#zrm-pref-auto-abstract"],
   ["autoNormalizeEntities", "#zrm-pref-auto-normalize"],
   ["autoTaggingEnabled", "#zrm-pref-auto-tags"],
-  ["autoRenameEnabled", "#zrm-pref-auto-rename"],
   ["memoryEnabled", "#zrm-pref-memory-enabled"],
   ["memoryAutoMirrorEnabled", "#zrm-pref-memory-auto-mirror"],
 ] as const;
@@ -227,6 +227,58 @@ export class PrefsPaneController {
             input.value = String(value);
           },
         );
+      }
+    }
+
+    const renameMode = root.querySelector<XULMenuListElement>("#zrm-pref-rename-mode");
+    if (renameMode) {
+      const custom = root.querySelector("#zrm-rename-template-settings");
+      const showTemplate = () => {
+        if (renameMode.value === "template") custom?.removeAttribute("hidden");
+        else custom?.setAttribute("hidden", "true");
+      };
+      for (const eventName of ["input", "change", "command"]) {
+        listen(renameMode, eventName, showTemplate, true);
+      }
+      bindSetting(renameMode, "renameMode", () => {
+        const mode = renameMode.value;
+        return mode === "zotero" || mode === "template" || mode === "off" ? mode : undefined;
+      }, value => {
+        renameMode.value = value;
+        showTemplate();
+      });
+      showTemplate();
+    }
+
+    const titleRules = root.querySelector<HTMLTextAreaElement>("#zrm-pref-title-rules");
+    if (titleRules) {
+      const alert = root.querySelector<HTMLElement>("#zrm-title-rules-error");
+      const detail = root.querySelector<HTMLElement>("#zrm-title-rules-detail");
+      const validate = () => {
+        const { error } = parseTitleRules(titleRules.value);
+        titleRules.setCustomValidity(error ?? "");
+        titleRules.setAttribute("aria-invalid", String(Boolean(error)));
+        if (alert) alert.hidden = !error;
+        if (detail) detail.textContent = error ?? "";
+        return !error;
+      };
+      const syncRules = () => {
+        titleRules.value = this.callbacks.getSettings().titleRulesJson;
+        validate();
+      };
+      syncRules();
+      listen(titleRules, "syncfrompreference", syncRules);
+      for (const eventName of ["input", "change", "command"]) {
+        listen(titleRules, eventName, event => {
+          event.stopImmediatePropagation();
+          // Keep incomplete edits visible without replacing the last working rules.
+          if (event.type === "input" && !titleRules.value.trim()) return;
+          if (!validate()) return;
+          const raw = titleRules.value.trim() ? titleRules.value : "[]";
+          if (raw !== this.callbacks.getSettings().titleRulesJson) {
+            this.callbacks.updateSettings({ titleRulesJson: raw });
+          }
+        }, true);
       }
     }
 

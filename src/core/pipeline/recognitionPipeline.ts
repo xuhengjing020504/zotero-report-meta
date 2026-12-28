@@ -4,6 +4,7 @@ import { analyzeTextHeuristics } from "../extractors/textHeuristics";
 import { isAbortError, isRateLimitError } from "../llm/openaiProvider";
 import { buildReportPrompts } from "../llm/promptBuilder";
 import { resolveProviders } from "../llm/providerFactory";
+import { applyTitleRules, parseTitleRules } from "../normalizer/titleRules";
 import { isLockedInExtra } from "../schema/extraCodec";
 import {
   buildDynamicReportJsonSchema,
@@ -416,6 +417,10 @@ export class RecognitionPipeline {
       if (input.fileHash && !finalMetadata.fileHash) {
         finalMetadata = { ...finalMetadata, fileHash: input.fileHash };
       }
+
+      const { rules, error } = parseTitleRules(settings.titleRulesJson);
+      if (error) warnings.push(`Invalid title rules: ${error}`);
+      finalMetadata = applyTitleRules(finalMetadata, rules, settings.customInstitutionAliasesJson);
 
       const result: RecognitionResult = {
         outcome: "recognized",

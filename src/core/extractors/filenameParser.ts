@@ -211,7 +211,7 @@ function detectCategoryAndSubtype(
             ? "macro_strategy"
             : /固收|债券/i.test(text)
               ? "fixed_income"
-              : /晨会|早报/i.test(text)
+              : /晨会|晨报|早报/i.test(text)
                 ? "morning_note"
                 : undefined;
     return { category: "sellside_cn", ...(subtype ? { subtype } : {}) };

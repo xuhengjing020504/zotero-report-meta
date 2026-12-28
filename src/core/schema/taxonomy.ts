@@ -202,6 +202,7 @@ const SUBTYPE_SYNONYMS: Record<string, Record<string, string>> = {
     量化研究: "quant_strategy",
     金融工程: "quant_strategy",
     晨会纪要: "morning_note",
+    晨报: "morning_note",
     早报: "morning_note",
   },
   sellside_global: {

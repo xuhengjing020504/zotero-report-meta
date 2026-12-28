@@ -233,6 +233,14 @@ export class ZoteroReportMetaAddon {
       getItemById: id => host.Items.getAsync(id),
       getItemTypeId: itemType => host.ItemTypes.getID(itemType),
       getReportItemTypeId: () => host.ItemTypes.getID("report"),
+      getPreviousFilename: async key => {
+        try {
+          return (await memoryRepo.getLatestExtractionForItem(key))?.filename;
+        } catch (error) {
+          host.logError(error instanceof Error ? error : new Error(String(error)));
+          return undefined;
+        }
+      },
       onUserCorrection: async correction => {
         const settings = prefs.getSettings();
         if (!settings.memoryEnabled) return;
@@ -323,6 +331,9 @@ export class ZoteroReportMetaAddon {
               targetCategory: categoryId,
             });
           }
+        },
+        onApplyNamingRules: async items => {
+          if (!signal.aborted) await controller.applyNamingRules(items, signal);
         },
         onToggleLockItems: async items => {
           if (!signal.aborted) {

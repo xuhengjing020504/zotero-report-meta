@@ -34,7 +34,14 @@ zotero-report-meta-prefs-postprocess = 后处理与附件重命名
 zotero-report-meta-prefs-auto-abstract = 提取核心摘要并写入 Zotero 摘要字段
 zotero-report-meta-prefs-auto-normalize = 标准化机构、行业与评级名称
 zotero-report-meta-prefs-auto-tags = 自动写入命名空间标签（report/*）
-zotero-report-meta-prefs-auto-rename = 自动重命名主 PDF 附件
+zotero-report-meta-prefs-title-rules = 研报标题规则（JSON）
+zotero-report-meta-prefs-title-rules-hint = 以中信证券为例，默认将「晨报（12-25）」统一为「中信证券晨报 12-25」。titleCore 忽略开头的机构和末尾的报告日期，也可按 category、subtype、institution 或 titleContains 匹配。按顺序套用第一条字段齐全的规则，填 [] 停用。
+zotero-report-meta-prefs-title-rules-error = 规则格式有误，仍使用上次保存的规则。请检查下方提示。
+zotero-report-meta-prefs-rename-mode = 主 PDF 附件命名
+zotero-report-meta-prefs-rename-zotero = 跟随 Zotero 设置
+zotero-report-meta-prefs-rename-custom = 使用插件模板
+zotero-report-meta-prefs-rename-off = 不更改文件名和附件标题
+zotero-report-meta-prefs-rename-hint = 跟随 Zotero 时，使用「设置 → 常规」里的自动重命名开关和文件名格式。重命名后，主附件在列表中显示为「PDF」，手动填写的附件标题会保留。
 zotero-report-meta-prefs-rename-template = 附件重命名模板
 zotero-report-meta-prefs-rename-max-length = 文件名最大长度（字符数）
 
@@ -95,7 +102,7 @@ zotero-report-meta-menu-recognize-collection-unprocessed =
 zotero-report-meta-menu-normalize-items =
     .label = 标准化机构/行业与标签
 zotero-report-meta-menu-rename-attachments =
-    .label = 按元数据重命名 PDF 附件
+    .label = 应用标题和 PDF 命名规则（无需识别）
 zotero-report-meta-menu-mark-reviewed =
     .label = 标记为已复核
 zotero-report-meta-menu-toggle-lock =
@@ -138,6 +145,8 @@ zotero-report-meta-info-highlights = 研报摘要字段
 
 # 进度与通知
 zotero-report-meta-progress-title = 研报元数据识别
+zotero-report-meta-progress-naming = 研报标题和 PDF 命名
+zotero-report-meta-progress-naming-summary = 已更新 { $changed } 项，未改动 { $unchanged } 项，失败 { $failed } 项
 zotero-report-meta-progress-pause = 暂停
 zotero-report-meta-progress-resume = 继续
 zotero-report-meta-progress-cancel = 取消

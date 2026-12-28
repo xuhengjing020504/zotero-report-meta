@@ -1,4 +1,4 @@
-import { describe, expect, test, vi } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import type { PluginSettings, RecognitionResult, ReportMetadata } from "../../src/core/types";
 import { ReportItemWriter } from "../../src/zotero/itemWriter";
 import { DEFAULT_SETTINGS } from "../../src/zotero/storage/prefs";
@@ -152,6 +152,104 @@ function makeMetadata(overrides: Partial<ReportMetadata> = {}): ReportMetadata {
 }
 
 describe("ReportItemWriter", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  function nativeFixture(title: string, filename = "download.pdf") {
+    const parent = createMockItem({
+      id: 30, fields: {
+        title: "晨报（12-25）", institution: "中信证券", date: "2026/12/25",
+        extra: "Keep me\nReport-Category: sellside_cn\nReport-Status: ok",
+      },
+    });
+    const attachment = createMockItem({
+      id: 31, itemType: "attachment", isAttachment: true, isPDF: true, parentItemID: parent.id,
+      attachmentFilename: filename, fields: { title },
+    });
+    const api = {
+      shouldAutoRenameAttachment: vi.fn(() => true),
+      getFileBaseNameFromItem: vi.fn((item: Zotero.Item) => `张三 - ${item.getField("title")}`),
+      getCorrectFileExtension: vi.fn(() => "pdf"),
+    };
+    vi.stubGlobal("Zotero", { Attachments: api });
+    const setAutoAttachmentTitle = vi.fn(() => attachment.setField("title", "PDF"));
+    Object.assign(attachment, { setAutoAttachmentTitle });
+    const getPreviousFilename = vi.fn(async () => "original.pdf");
+    const writer = new ReportItemWriter({ getItemById: async () => parent, getPreviousFilename });
+    return { writer, parent, attachment, api, setAutoAttachmentTitle, getPreviousFilename };
+  }
+
+  test("reformats existing reports locally, then lets Zotero name the file and title once", async () => {
+    const { writer, parent, attachment, api, setAutoAttachmentTitle } = nativeFixture("download");
+    const extra = parent._state.fields.extra;
+    await writer.applySavedNamingRules(attachment, DEFAULT_SETTINGS);
+    expect(parent._state.fields).toMatchObject({ title: "中信证券晨报 12-25", shortTitle: "晨报 12-25", extra });
+    expect(parent.saveTx).toHaveBeenCalledWith({ notifierData: { skipRenameFile: true } });
+    expect(api.shouldAutoRenameAttachment).toHaveBeenCalledWith(attachment);
+    expect(api.getFileBaseNameFromItem).toHaveBeenCalledWith(parent, { attachmentTitle: "download" });
+    expect(attachment.renameAttachmentFile).toHaveBeenCalledWith(
+      "张三 - 中信证券晨报 12-25.pdf", { overwrite: false, unique: true },
+    );
+    expect(attachment.getField("title")).toBe("PDF");
+    expect(setAutoAttachmentTitle).toHaveBeenCalledTimes(1);
+    await writer.applySavedNamingRules(attachment, DEFAULT_SETTINGS);
+    expect(parent.saveTx).toHaveBeenCalledTimes(1);
+    expect(attachment.saveTx).toHaveBeenCalledTimes(1);
+    expect(attachment.renameAttachmentFile).toHaveBeenCalledTimes(1);
+    expect(writer.inFlightWrites.size).toBe(0);
+  });
+
+  test("repairs a stale filename title even when the filename already matches", async () => {
+    const { writer, attachment, getPreviousFilename } = nativeFixture("original.pdf", "张三 - 中信证券晨报 12-25.pdf");
+    await writer.applySavedNamingRules(attachment, DEFAULT_SETTINGS);
+    expect(getPreviousFilename).toHaveBeenCalledWith("KEY30");
+    expect(attachment.renameAttachmentFile).not.toHaveBeenCalled();
+    expect(attachment.getField("title")).toBe("PDF");
+    expect(attachment.saveTx).toHaveBeenCalledTimes(1);
+  });
+
+  test("preserves manual attachment titles and avoids the memory store when disabled", async () => {
+    const { writer, attachment, getPreviousFilename, setAutoAttachmentTitle } = nativeFixture("带批注的版本");
+    await writer.applySavedNamingRules(attachment, { ...DEFAULT_SETTINGS, memoryEnabled: false });
+    expect(attachment.renameAttachmentFile).toHaveBeenCalledTimes(1);
+    expect(getPreviousFilename).not.toHaveBeenCalled();
+    expect(setAutoAttachmentTitle).not.toHaveBeenCalled();
+    expect(attachment.getField("title")).toBe("带批注的版本");
+  });
+
+  test("honors Zotero's per-attachment veto, off mode, supplementary PDFs and locked items", async () => {
+    const { writer, parent, attachment, api, setAutoAttachmentTitle } = nativeFixture("download");
+    api.shouldAutoRenameAttachment.mockReturnValue(false);
+    await writer.applySavedNamingRules(attachment, DEFAULT_SETTINGS);
+    expect(parent.getField("title")).toBe("中信证券晨报 12-25");
+    api.shouldAutoRenameAttachment.mockReturnValue(true);
+    await writer.applySavedNamingRules(attachment, { ...DEFAULT_SETTINGS, renameMode: "off" });
+    parent._state.fields.extra = "Report-Category: sellside_cn\nReport-Status: locked";
+    parent._state.fields.title = "晨报";
+    await writer.applySavedNamingRules(attachment, DEFAULT_SETTINGS);
+    expect(parent.getField("title")).toBe("晨报");
+    parent._state.fields.extra = "Report-Category: sellside_cn";
+    Object.assign(parent, { getBestAttachment: async () => ({ id: 32 }) });
+    await writer.applySavedNamingRules(attachment, DEFAULT_SETTINGS);
+    expect(api.shouldAutoRenameAttachment).toHaveBeenCalledTimes(1);
+    expect(api.getFileBaseNameFromItem).not.toHaveBeenCalled();
+    expect(attachment.renameAttachmentFile).not.toHaveBeenCalled();
+    expect(setAutoAttachmentTitle).not.toHaveBeenCalled();
+  });
+
+  test("a rename failure does not discard recognized metadata or change the attachment title", async () => {
+    const { writer, parent, attachment, setAutoAttachmentTitle } = nativeFixture("download");
+    (attachment.renameAttachmentFile as ReturnType<typeof vi.fn>).mockResolvedValue(-2);
+    const result = await writer.applyRecognitionResult(
+      attachment, { outcome: "recognized", metadata: makeMetadata() }, DEFAULT_SETTINGS,
+    );
+    expect(result.parentItem).toBe(parent);
+    expect(result.namingError?.message).toContain("KEY31");
+    expect(result.renamedTo).toBeUndefined();
+    expect(parent.getField("title")).toBe(makeMetadata().title);
+    expect(setAutoAttachmentTitle).not.toHaveBeenCalled();
+    expect(writer.inFlightWrites.size).toBe(0);
+  });
+
   test("creates parent report item for standalone PDF, maps CJK/Western creators, tags, and renames", async () => {
     const attachment = createMockItem({
       id: 101,
@@ -178,7 +276,7 @@ describe("ReportItemWriter", () => {
 
     const settings: PluginSettings = {
       ...DEFAULT_SETTINGS,
-      autoRenameEnabled: true,
+      renameMode: "template",
       autoTaggingEnabled: true,
     };
     const result: RecognitionResult = {

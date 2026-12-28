@@ -110,7 +110,10 @@ export class RecognitionController {
     const attachments = await this.resolvePdfAttachments(items);
     if (attachments.length === 0) return;
 
-    const run = this.executeBatch(attachments, options);
+    await this.trackWork(this.executeBatch(attachments, options));
+  }
+
+  private async trackWork(run: Promise<void>): Promise<void> {
     this.activePromises.add(run);
     try {
       await run;
@@ -133,6 +136,27 @@ export class RecognitionController {
       if (!item || item.deleted) continue;
       await this.itemWriter.toggleLock(item);
     }
+  }
+
+  applyNamingRules(items: Zotero.Item[], signal: AbortSignal): Promise<void> {
+    return this.trackWork(this.applyNamingBatch(items, signal));
+  }
+
+  private async applyNamingBatch(items: Zotero.Item[], signal: AbortSignal): Promise<void> {
+    const settings = this.getSettings();
+    const counts = { changed: 0, unchanged: 0, failed: 0 };
+    for (const attachment of await this.resolvePdfAttachments(items)) {
+      if (signal.aborted) return;
+      try {
+        const changed = await this.itemWriter.applySavedNamingRules(attachment, settings);
+        if (changed) counts.changed++;
+        else counts.unchanged++;
+      } catch (error) {
+        counts.failed++;
+        this.logError(error instanceof Error ? error : new Error(String(error)));
+      }
+    }
+    if (!signal.aborted) this.progress.showNamingSummary(counts);
   }
 
   async testConnection(settings: PluginSettings): Promise<{ ok: boolean; message: string }> {
@@ -450,6 +474,10 @@ export class RecognitionController {
     const writeOutput = await this.itemWriter.applyRecognitionResult(attachment, result, settings, {
       forceOverwrite: Boolean(options.forceReport || options.forceVlm || options.targetCategory),
     });
+    if (writeOutput.namingError) {
+      this.logError(writeOutput.namingError);
+      (result.warnings ??= []).push(writeOutput.namingError.message);
+    }
 
     if (
       settings.memoryEnabled

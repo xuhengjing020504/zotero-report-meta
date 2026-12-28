@@ -1,3 +1,4 @@
+import { DEFAULT_TITLE_RULES_JSON } from "../../core/normalizer/titleRules";
 import {
   DEFAULT_RENAME_MAX_LENGTH,
   DEFAULT_RENAME_TEMPLATE,
@@ -7,6 +8,7 @@ import type {
   PluginSettings,
   ProviderType,
   RecognitionMode,
+  RenameMode,
 } from "../../core/types";
 
 export { PREFS_PREFIX };
@@ -36,7 +38,8 @@ export const DEFAULT_SETTINGS: PluginSettings = {
   autoExtractAbstract: true,
   autoNormalizeEntities: true,
   autoTaggingEnabled: true,
-  autoRenameEnabled: false,
+  titleRulesJson: DEFAULT_TITLE_RULES_JSON,
+  renameMode: "zotero",
   renameTemplate: DEFAULT_RENAME_TEMPLATE,
   renameMaxLength: DEFAULT_RENAME_MAX_LENGTH,
   maxConcurrency: 2,
@@ -91,7 +94,8 @@ export class ZoteroPrefsStore {
       autoExtractAbstract: this.getBoolean("autoExtractAbstract"),
       autoNormalizeEntities: this.getBoolean("autoNormalizeEntities"),
       autoTaggingEnabled: this.getBoolean("autoTaggingEnabled"),
-      autoRenameEnabled: this.getBoolean("autoRenameEnabled"),
+      titleRulesJson: this.getString("titleRulesJson"),
+      renameMode: this.getRenameMode(),
       renameTemplate: this.getString("renameTemplate") || DEFAULT_SETTINGS.renameTemplate,
       renameMaxLength: this.getNumber("renameMaxLength", { min: 20, max: 240, integer: true }),
       maxConcurrency: this.getNumber("maxConcurrency", { min: 1, max: 10, integer: true }),
@@ -125,6 +129,17 @@ export class ZoteroPrefsStore {
     for (const key of SETTING_KEYS) {
       this.prefs.clear(`${PREFS_PREFIX}.${key}`, true);
     }
+    this.prefs.clear(`${PREFS_PREFIX}.autoRenameEnabled`, true);
+  }
+
+  private getRenameMode(): RenameMode {
+    const mode = this.get("renameMode");
+    if (mode === "zotero" || mode === "template" || mode === "off") return mode;
+    // Preserve explicit choices from versions that only offered the plugin template.
+    const legacy = this.prefs.get(`${PREFS_PREFIX}.autoRenameEnabled`, true);
+    if (legacy === true || legacy === "true") return "template";
+    if (legacy === false || legacy === "false") return "off";
+    return DEFAULT_SETTINGS.renameMode;
   }
 
   private get(key: SettingKey): unknown {

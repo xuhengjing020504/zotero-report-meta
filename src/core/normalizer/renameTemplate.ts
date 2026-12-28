@@ -1,4 +1,4 @@
-import type { ReportMetadata } from "../types";
+import { namingTokens, type NamingFields } from "./namingFields";
 import {
   DEFAULT_RENAME_MAX_LENGTH,
   DEFAULT_RENAME_TEMPLATE,
@@ -36,7 +36,7 @@ function truncateCodePoints(str: string, maxLength: number): string {
 }
 
 export function formatReportFilename(
-  meta: ReportMetadata,
+  meta: NamingFields,
   options?: {
     template?: string;
     maxLength?: number;
@@ -48,34 +48,12 @@ export function formatReportFilename(
   const rawExt = options?.extension === undefined ? ".pdf" : options.extension.trim();
   const ext = rawExt ? (rawExt.startsWith(".") ? rawExt : `.${rawExt}`) : "";
 
-  const yearMatch = meta.date.match(/^(\d{4})/);
-  const year = yearMatch?.[1] ?? "";
-  const shortTitle = meta.shortTitle || meta.title || "";
-  const subject = meta.entity || meta.sector || shortTitle;
-
-  const tokens: Record<string, string> = {
-    date: meta.date || "",
-    year,
-    institution: meta.institution || "",
-    category: meta.category || "",
-    subtype: meta.subtype || "",
-    entity: meta.entity || "",
-    ticker: meta.ticker || "",
-    sector: meta.sector || "",
-    subject,
-    rating: meta.rating || "",
-    period: meta.period || "",
-    shortTitle,
-    title: meta.title || shortTitle,
-  };
+  const tokens = namingTokens(meta);
+  tokens.set("shortTitle", meta.shortTitle || meta.title);
+  tokens.set("title", meta.title || meta.shortTitle);
 
   let rendered = template.replace(/\{([a-zA-Z0-9_]+)\}/g, (_match, key: string) => {
-    if (key.startsWith("field_")) {
-      const customKey = key.slice("field_".length);
-      const customVal = meta.customFields?.[customKey] ?? "";
-      return customVal ? sanitizeFilenamePart(customVal) : "";
-    }
-    const val = tokens[key];
+    const val = tokens.get(key);
     return val ? sanitizeFilenamePart(val) : "";
   });
 

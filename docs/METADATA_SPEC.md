@@ -121,16 +121,54 @@ When `autoNormalizeEntities` is `true`:
 
 ---
 
-## 6. Attachment Rename Template
+## 6. Report Titles and PDF Naming
 
-When `autoRenameEnabled` is `true`, the primary PDF attachment is renamed according to `renameTemplate` and truncated safely to `renameMaxLength` (excluding the `.pdf` extension, or including `.pdf` consistently within OS path limits).
+### Title rules
 
-### Supported Placeholders
+`titleRulesJson` is an ordered JSON array in **Settings → Report Metadata → Post-Processing & File Naming**. Rules run locally after selection of the final LLM or VLM response and field normalization. The original model response stays in extraction memory when enabled. The formatted title goes into normalized memory, the parent item and the input to filename generation.
+
+```json
+[
+  {
+    "match": { "titleCore": "晨报" },
+    "template": "{institution}晨报 {monthDay}",
+    "shortTemplate": "晨报 {monthDay}"
+  },
+  {
+    "match": { "category": "sellside_cn", "subtype": "sector_weekly", "titleCore": "行业周报" },
+    "template": "{institution} · {sector}周报（{date}）"
+  },
+  {
+    "match": { "category": "expert_call", "field_channel": "电话会" },
+    "template": "{entity}电话会 · {field_speaker} · {date}"
+  }
+]
+```
+
+Only the first rule is enabled by default. Each rule needs a nonempty `match` object and a `template`. All conditions must match. Use any token name from the table below without braces for case-sensitive equality. `titleContains` matches a literal substring. `titleCore` checks the remaining title after removing a matching institution prefix (including known aliases) and a trailing date that agrees with the report date. This keeps a title such as `晨报：铜价展望` intact.
+
+The first matching rule with values for every referenced token wins. `shortTemplate` optionally sets the short title, limited to 30 Unicode code points. Both templates see the same input fields. Unmatched items keep their titles. Use `[]` to disable the rules. Invalid edits display an error and leave the saved rules in effect.
+
+**Report Metadata → Apply Title and PDF Naming Rules Locally** reads the selected reports' current Zotero fields and `Report-*` data. It skips standalone PDFs, items without a report category, locked reports and failed recognitions. It does not re-extract PDFs or call a model.
+
+### Attachment naming modes
+
+- `zotero` (default) uses [Zotero's renaming settings](https://www.zotero.org/support/file_renaming), including its library, file type and linked-file checks. Zotero generates the filename from the saved parent, using the original attachment title for its own template.
+- `template` uses the plugin's `renameTemplate` and `renameMaxLength`. Existing users who explicitly enabled `autoRenameEnabled` keep this mode. An explicit legacy value of `false` maps to `off`.
+- `off` leaves the file and attachment title alone. Parent title rules still apply.
+
+For eligible primary PDFs, the plugin asks Zotero to set the attachment title (usually `PDF`) if it was blank or matched the filename or its stem. With memory enabled, the previous extraction's filename is also checked. Other custom attachment titles are preserved. A rename failure is logged separately from the successful parent metadata write.
+
+### Placeholders for title rules and the plugin filename template
 
 | Token | Source | Fallback if empty |
 | --- | --- | --- |
-| `{date}` | `metadata.date` | `undated` or omitted segment |
+| `{date}` | `metadata.date` | `""` |
 | `{year}` | First 4 digits of `metadata.date` | `""` |
+| `{month}`, `{day}`, `{monthDay}` | Zero-padded month, day or `MM-DD` | `""` for missing components |
+| `{seriesTitle}`, `{reportNumber}`, `{market}` | Corresponding metadata fields | `""` |
+| `{field_<key>}` | Custom field, e.g. `{field_speaker}` | `""` |
+| `{subject}` | Entity, sector, short title or title, in that order | `""` |
 | `{institution}` | `metadata.institution` | `""` |
 | `{category}` | `metadata.category` | `""` |
 | `{subtype}` | `metadata.subtype` | `""` |
@@ -142,14 +180,14 @@ When `autoRenameEnabled` is `true`, the primary PDF attachment is renamed accord
 | `{title}` | `metadata.title` | `""` |
 | `{shortTitle}` | `metadata.shortTitle \|\| metadata.title` | `""` |
 
-**Default template**: `[{date}][{institution}]{entity}-{shortTitle}`
+The plugin filename template defaults to `[{date}][{institution}]{entity}-{shortTitle}`. Empty-field fallbacks and filename sanitization below apply to this mode. Parent titles retain punctuation.
 
 ### Sanitization & Deduplication Rules
 
 - Replace Windows/POSIX forbidden filename characters (`\ / : * ? " < > |` and control characters) with `_` or `-`.
 - Collapse empty brackets/separators (e.g., `[]` or repeated `--` / spaces) when optional fields like `{entity}` are empty.
 - Truncate the resulting basename to `renameMaxLength` (default `120`) cleanly at character boundaries before appending `.pdf`.
-- Respect Zotero's `attachment.renameFile()` API and avoid renaming locked items (`status === "locked"`).
+- Use `attachment.renameAttachmentFile()` with unique naming and overwrite disabled.
 
 ## 7. Custom Category Templates & Dynamic Fields (`v0.2+`)
 

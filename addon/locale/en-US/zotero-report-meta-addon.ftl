@@ -34,7 +34,14 @@ zotero-report-meta-prefs-postprocess = Post-Processing & File Naming
 zotero-report-meta-prefs-auto-abstract = Extract and populate executive summary into Abstract
 zotero-report-meta-prefs-auto-normalize = Normalize institutions, sectors, and ratings
 zotero-report-meta-prefs-auto-tags = Write structured namespace tags (report/*)
-zotero-report-meta-prefs-auto-rename = Auto-rename primary PDF attachment
+zotero-report-meta-prefs-title-rules = Report title rules (JSON)
+zotero-report-meta-prefs-title-rules-hint = For reports from 中信证券, the default rule turns “晨报（12-25）” into “中信证券晨报 12-25”. titleCore ignores the leading institution and trailing report date. You can also match category, subtype, institution or titleContains. The first matching rule with all fields available wins. Enter [] to disable.
+zotero-report-meta-prefs-title-rules-error = Invalid rules. The last saved rules still apply. Check the details below.
+zotero-report-meta-prefs-rename-mode = Primary PDF naming
+zotero-report-meta-prefs-rename-zotero = Follow Zotero settings
+zotero-report-meta-prefs-rename-custom = Use plugin template
+zotero-report-meta-prefs-rename-off = Keep filename and attachment title
+zotero-report-meta-prefs-rename-hint = Zotero mode uses the automatic renaming options and filename format in Settings → General. After renaming, the primary attachment appears as “PDF” unless you gave it a custom title.
 zotero-report-meta-prefs-rename-template = Attachment rename template
 zotero-report-meta-prefs-rename-max-length = Maximum filename length (characters)
 
@@ -95,7 +102,7 @@ zotero-report-meta-menu-recognize-collection-unprocessed =
 zotero-report-meta-menu-normalize-items =
     .label = Normalize Entities & Tags
 zotero-report-meta-menu-rename-attachments =
-    .label = Rename PDF Attachments from Metadata
+    .label = Apply Title and PDF Naming Rules Locally
 zotero-report-meta-menu-mark-reviewed =
     .label = Mark as Reviewed
 zotero-report-meta-menu-toggle-lock =
@@ -138,6 +145,8 @@ zotero-report-meta-info-highlights = Report Highlights
 
 # Progress & Notifications
 zotero-report-meta-progress-title = Report Metadata Recognition
+zotero-report-meta-progress-naming = Report and PDF naming
+zotero-report-meta-progress-naming-summary = Updated { $changed }, unchanged { $unchanged }, failed { $failed }
 zotero-report-meta-progress-pause = Pause
 zotero-report-meta-progress-resume = Resume
 zotero-report-meta-progress-cancel = Cancel
