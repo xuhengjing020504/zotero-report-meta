@@ -217,6 +217,33 @@ function formatExtraFieldValue(
   return null;
 }
 
+// Local replay should touch only the two normalized values shown in the preview.
+// Preserve other Report-* lines, including unknown keys from later schema versions.
+export function updateNormalizedExtra(
+  existing: string,
+  fields: Pick<ExtraReportFields, "sector" | "rating">,
+): string {
+  const previous = parseExtraReportFields(existing);
+  const eol = existing.includes("\r\n") ? "\r\n" : "\n";
+  const lines = existing ? existing.split(/\r?\n/) : [];
+  for (const { field, key } of FIELD_SERIALIZATION_ORDER) {
+    if (field !== "sector" && field !== "rating") continue;
+    if (previous[field] === fields[field]) continue;
+    const value = formatExtraFieldValue(field, fields[field]);
+    let found = false;
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const current = lines[i]!;
+      const colon = current.indexOf(":");
+      if (colon < 0 || current.slice(0, colon).trim().toLowerCase() !== key.toLowerCase()) continue;
+      if (!found && value !== null) lines[i] = `${key}: ${value}`;
+      else lines.splice(i, 1);
+      found = true;
+    }
+    if (!found && value !== null) lines.push(`${key}: ${value}`);
+  }
+  return lines.join(eol);
+}
+
 export function mergeExtraReportFields(
   existingExtra: string,
   fields: ExtraReportFields,

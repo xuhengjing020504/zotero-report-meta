@@ -46,7 +46,7 @@ export interface AddonRuntimeOptions
   extends Partial<
     Pick<
       RecognitionControllerDeps,
-      "extractPdfData" | "renderPages" | "getItemsByIds" | "getItemById" | "getCollectionKeyById"
+      "extractPdfData" | "renderPages" | "getItemsByIds" | "getItemById" | "getCollectionKeyById" | "reviewNaming"
     >
   > {
   host?: AddonHost;
@@ -259,6 +259,7 @@ export class ZoteroReportMetaAddon {
       mirrorWriter,
       fetchImpl,
       extractPdfData: options.extractPdfData,
+      reviewNaming: options.reviewNaming,
       renderPages: options.renderPages,
       getItemsByIds: options.getItemsByIds ?? (ids => host.Items.getAsync(ids)),
       getItemById: options.getItemById ?? (id => host.Items.getAsync(id)),
@@ -334,6 +335,9 @@ export class ZoteroReportMetaAddon {
         },
         onApplyNamingRules: async (items, replay) => {
           if (!signal.aborted) await controller.applyNamingRules(items, signal, replay);
+        },
+        onUndoNamingRules: async items => {
+          if (!signal.aborted) await controller.undoNamingRules(items, signal);
         },
         onToggleLockItems: async items => {
           if (!signal.aborted) {

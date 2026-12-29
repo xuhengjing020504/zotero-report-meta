@@ -13,8 +13,13 @@ interface AttachmentAPI {
 
 type PdfAttachment = Zotero.Item & {
   setAutoAttachmentTitle?(): void;
-  renameAttachmentFile(name: string, options: { overwrite: false; unique: true }): Promise<boolean | -1 | -2>;
+  renameAttachmentFile(name: string, options: { overwrite: false; unique: boolean }): Promise<boolean | -1 | -2>;
 };
+
+export interface PdfNamingPlan {
+  target: string;
+  autoTitle: boolean;
+}
 
 function nativeFilename(
   api: AttachmentAPI,
@@ -43,13 +48,13 @@ export async function isPrimaryPdf(parent: Zotero.Item, attachment: Zotero.Item)
   return !primary || primary.id === attachment.id;
 }
 
-export async function namePrimaryPdf(
+export async function planPdfNaming(
   parent: Zotero.Item,
   item: Zotero.Item,
   fields: NamingFields,
   settings: PluginSettings,
   getPreviousFilename?: (parentKey: string) => Promise<string | undefined>,
-): Promise<string | undefined> {
+): Promise<PdfNamingPlan | undefined> {
   const attachment = item as PdfAttachment;
   if (settings.renameMode === "off") return;
 
@@ -71,12 +76,26 @@ export async function namePrimaryPdf(
     autoTitle = Boolean(previousName && matchesFilename(previousName));
   }
 
+  return { target, autoTitle };
+}
+
+export async function renamePdf(item: Zotero.Item, target: string, unique: boolean): Promise<void> {
+  const attachment = item as PdfAttachment;
+  const api = typeof Zotero === "undefined" ? undefined : Zotero.Attachments as unknown as AttachmentAPI;
+  const result = api?.shouldAutoRenameAttachment
+    ? await attachment.renameAttachmentFile(target, { overwrite: false, unique })
+    : await attachment.renameAttachmentFile(target, false, unique);
+  if (result !== true) throw new Error(`Could not rename PDF ${attachment.key} (${result}).`);
+}
+
+export async function applyPdfNaming(item: Zotero.Item, plan: PdfNamingPlan): Promise<string | undefined> {
+  const attachment = item as PdfAttachment;
+  const { target, autoTitle } = plan;
+  const oldName = attachment.attachmentFilename || "";
+  const oldTitle = attachment.getField("title") || "";
   let renamedTo: string | undefined;
   if (target !== oldName) {
-    const result = api?.shouldAutoRenameAttachment
-      ? await attachment.renameAttachmentFile(target, { overwrite: false, unique: true })
-      : await attachment.renameAttachmentFile(target, false, true);
-    if (result !== true) throw new Error(`Could not rename PDF ${attachment.key} (${result}).`);
+    await renamePdf(attachment, target, true);
     renamedTo = attachment.attachmentFilename || target;
   }
 
@@ -84,7 +103,21 @@ export async function namePrimaryPdf(
   if (autoTitle && attachment.getField("title") === oldTitle) {
     if (attachment.setAutoAttachmentTitle) attachment.setAutoAttachmentTitle();
     else attachment.setField("title", "PDF");
-    if (attachment.getField("title") !== oldTitle) await attachment.saveTx();
+    if (attachment.getField("title") !== oldTitle) {
+      try {
+        await attachment.saveTx();
+      } catch (error) {
+        attachment.setField("title", oldTitle);
+        throw error;
+      }
+    }
   }
   return renamedTo;
+}
+
+export async function namePrimaryPdf(
+  ...args: Parameters<typeof planPdfNaming>
+): Promise<string | undefined> {
+  const plan = await planPdfNaming(...args);
+  return plan ? applyPdfNaming(args[1], plan) : undefined;
 }

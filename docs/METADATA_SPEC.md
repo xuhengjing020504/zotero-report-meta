@@ -132,12 +132,15 @@ When `autoNormalizeEntities` is `true`:
 [
   {
     "match": { "titleCore": "晨报" },
+    "seriesTitle": "晨报",
     "template": "{institution}晨报 {monthDay}",
     "shortTemplate": "晨报 {monthDay}"
   },
   {
-    "match": { "category": "sellside_cn", "subtype": "sector_weekly", "titleCore": "行业周报" },
-    "template": "{institution} · {sector}周报（{date}）"
+    "match": { "category": "sellside_cn", "institution": "中信证券", "titleCore": "宏观周报" },
+    "aliases": ["宏观一周", "每周宏观"],
+    "seriesTitle": "宏观周报",
+    "template": "{institution}{seriesTitle}（{date}）"
   },
   {
     "match": { "category": "expert_call", "field_channel": "电话会" },
@@ -146,11 +149,17 @@ When `autoNormalizeEntities` is `true`:
 ]
 ```
 
-Only the first rule is enabled by default. Each rule needs a nonempty `match` object and a `template`. All conditions must match. Use any token name from the table below without braces for case-sensitive equality. `titleContains` matches a literal substring. `titleCore` checks the remaining title after removing a matching institution prefix (including known aliases) and a trailing date that agrees with the report date. This keeps a title such as `晨报：铜价展望` intact.
+The defaults recognize 晨报 and 周报 with `{monthDay}` and 月报 with `{year}-{month}`. Saved JSON takes precedence. Each rule needs a nonempty `match` object and a `template`. All conditions must match. Use any token name from the table below without braces for case-sensitive equality. `titleContains` matches a literal substring. `titleCore` checks the remaining title after removing a matching institution prefix (including known aliases) and a leading or trailing issue date that agrees with the report date. This keeps a title such as `晨报：铜价展望` intact. Core names ending in 月报 can also match a year and month.
+
+Optional `aliases` are alternate exact names for `match.titleCore`. The optional rule-level `seriesTitle` sets the native series field before rendering templates. A protected series field retains its value. With a protected title, live recognition and history replay still use the extracted title for matching. The protected title is used when rendering `{title}`.
 
 The first matching rule with values for every referenced token wins. `shortTemplate` optionally sets the short title, limited to 30 Unicode code points. Both templates see the same input fields. Unmatched items keep their titles. Use `[]` to disable the rules. Invalid edits display an error and leave the saved rules in effect.
 
-**Report Metadata → Apply Title and PDF Naming Rules Locally** reads the selected reports' current Zotero fields and `Report-*` data. It skips standalone PDFs, items without a report category, locked reports and failed recognitions. It does not re-extract PDFs or call a model.
+**Report Metadata → Preview and Apply Title and PDF Naming Rules** reads the selected reports' current Zotero fields and `Report-*` data. It skips standalone PDFs, items without a report category, locked reports and failed recognitions. It does not re-extract PDFs or call a model.
+
+Both local actions calculate a change list before writing. A detached Zotero clone supplies proposed fields for native filenames. Only checked rows are applied. The plugin checks the original fields, attachment and tags again after confirmation. History replay also rechecks the PDF hash.
+
+**Undo Last Local Batch in This Library** previews a reversal of the last local batch that changed items in the current library. Undo history exists only in memory until the plugin stops. It records actual filenames after collision resolution, skips conflicts with later edits, and keeps failed or unselected reversals available for retry. Normal recognition and manual edits are outside its scope.
 
 ### Attachment naming modes
 
@@ -224,11 +233,11 @@ To let AI learn from past extractions and user corrections without modifying Zot
 4. `memory_notes`: distilled extraction rules (`global` / `category` / `institution`) and negative `rejected_proposal` guards; Top-K active rules are injected into extraction prompts.
 5. `template_proposals`: structural template/alias evolution proposals (`add_category`, `add_field`, `add_subtype`, `add_institution_alias`, `add_sector_alias`, `refine_prompt`) requiring user approval before modifying active templates.
 
-### Extraction snapshots and replay (0.2 beta)
+### Extraction snapshots and replay (0.2.0)
 
 `extraction_memories.raw_llm_json` holds the original provider response. `l1_hints_json` stores the filename and text hints used during validation. New rows use `normalized_json` for validated fields before display rules and `display_json` for the metadata supplied to the writer after field protection and formatting. These are snapshots of the original run. Local processing does not append extraction history or record another copy of model evidence.
 
-The database adds nullable `display_json` and `cache_key` columns on first use. Older rows retain their original data, including any title formatting in `normalized_json`. Explicit replay parses `raw_llm_json` with the same parser and validator as live extraction. It requires matching SHA-256 values in the report Extra, the extraction record and the current PDF. Replay updates title, short title, institution, sector, rating, managed tags and attachment naming. It never sends a request to a provider.
+The database adds nullable `display_json` and `cache_key` columns on first use. Older rows retain their original data, including any title formatting in `normalized_json`. Explicit replay parses `raw_llm_json` with the same parser and validator as live extraction. It requires matching SHA-256 values in the report Extra, the extraction record and the current PDF. Replay updates title, short title, series, institution, sector, rating, managed tags and attachment naming. It never sends a request to a provider.
 
 With `memoryEnabled` and `reuseUnchanged` enabled, regular recognition may skip an already completed item. The latest successful record must match the parent, library, attachment, PDF hash, extraction version, model configuration, mode, confidence threshold, category templates and injected instructions. A cache hit avoids PDF text extraction, network calls and item writes. It still reads the local file to check its hash. API keys and local naming or alias rules are excluded from the cache key. A model change, invalid record, missing hash, review status or explicit re-extraction prevents a hit. Use either local command to apply changed naming rules.
 

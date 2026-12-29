@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { PluginSettings, RecognitionResult, ReportMetadata } from "../../src/core/types";
 import { ReportItemWriter } from "../../src/zotero/itemWriter";
+import { hasChanges, namingDifferences, writeNamingPlan } from "../../src/zotero/namingBatch";
 import { parseExtraReportFields } from "../../src/core/schema/extraCodec";
 import { DEFAULT_SETTINGS } from "../../src/zotero/storage/prefs";
 
@@ -61,6 +62,7 @@ function createMockItem(init: Partial<MockItemState> & { id: number; key?: strin
     get itemType() {
       return state.itemType;
     },
+    clone: () => createMockItem({ ...state, id: 0, key: "" }),
     get parentItemID() {
       return state.parentItemID;
     },
@@ -186,7 +188,8 @@ describe("ReportItemWriter", () => {
     expect(parent._state.fields).toMatchObject({ title: "中信证券晨报 12-25", shortTitle: "晨报 12-25", extra });
     expect(parent.saveTx).toHaveBeenCalledWith({ notifierData: { skipRenameFile: true } });
     expect(api.shouldAutoRenameAttachment).toHaveBeenCalledWith(attachment);
-    expect(api.getFileBaseNameFromItem).toHaveBeenCalledWith(parent, { attachmentTitle: "download" });
+    expect(api.getFileBaseNameFromItem).toHaveBeenCalledWith(expect.anything(), { attachmentTitle: "download" });
+    expect(api.getFileBaseNameFromItem.mock.calls[0]?.[0]).not.toBe(parent);
     expect(attachment.renameAttachmentFile).toHaveBeenCalledWith(
       "张三 - 中信证券晨报 12-25.pdf", { overwrite: false, unique: true },
     );
@@ -197,6 +200,57 @@ describe("ReportItemWriter", () => {
     expect(attachment.saveTx).toHaveBeenCalledTimes(1);
     expect(attachment.renameAttachmentFile).toHaveBeenCalledTimes(1);
     expect(writer.inFlightWrites.size).toBe(0);
+  });
+
+  test("plans without writes and reverses the actual filename, title and series without overwriting", async () => {
+    const { writer, parent, attachment, setAutoAttachmentTitle } = nativeFixture("download");
+    const plan = (await writer.planSavedNamingRules(attachment, DEFAULT_SETTINGS))!;
+    expect(hasChanges(plan)).toBe(true);
+    expect(namingDifferences(plan)).toEqual(expect.arrayContaining([
+      { field: "seriesTitle", before: "", after: "晨报" },
+      { field: "filename", before: "download.pdf", after: "张三 - 中信证券晨报 12-25.pdf" },
+      { field: "attachmentTitle", before: "download", after: "PDF" },
+    ]));
+    expect(parent.getField("title")).toBe("晨报（12-25）");
+    expect(parent.saveTx).not.toHaveBeenCalled();
+    expect(attachment.renameAttachmentFile).not.toHaveBeenCalled();
+    expect(setAutoAttachmentTitle).not.toHaveBeenCalled();
+    const rename = attachment.renameAttachmentFile as ReturnType<typeof vi.fn>;
+    rename.mockImplementationOnce(async () => {
+      attachment._state.attachmentFilename = "unique 2.pdf";
+      return true;
+    });
+    const { inverse } = await writeNamingPlan(plan, writer.inFlightWrites);
+    expect(inverse?.before.filename).toBe("unique 2.pdf");
+    expect(parent.getField("seriesTitle")).toBe("晨报");
+    rename.mockResolvedValueOnce(-1);
+    const failed = await writeNamingPlan(inverse!, writer.inFlightWrites);
+    expect(failed.error).toBeInstanceOf(Error);
+    expect(rename).toHaveBeenLastCalledWith("download.pdf", { overwrite: false, unique: false });
+    expect(parent.getField("title")).toBe("中信证券晨报 12-25");
+    expect(attachment.attachmentFilename).toBe("unique 2.pdf");
+    const restored = await writeNamingPlan(failed.inverse!, writer.inFlightWrites);
+    expect(restored.inverse).toBeUndefined();
+    expect(attachment.attachmentFilename).toBe("download.pdf");
+    expect(attachment.getField("title")).toBe("download");
+    expect(parent.getField("title")).toBe("晨报（12-25）");
+    expect(parent.getField("seriesTitle")).toBe("");
+    expect(writer.inFlightWrites.size).toBe(0);
+  });
+
+  test("recovers file changes when a later save fails and skips stale plans", async () => {
+    const { writer, parent, attachment } = nativeFixture("download");
+    const plan = (await writer.planSavedNamingRules(attachment, DEFAULT_SETTINGS))!;
+    (parent.saveTx as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error("save failed"));
+    const { error, inverse } = await writeNamingPlan(plan, writer.inFlightWrites);
+    expect(error?.message).toBe("save failed");
+    expect(parent.getField("title")).toBe("晨报（12-25）");
+    expect(inverse?.before.attachmentTitle).toBe("PDF");
+    await writeNamingPlan(inverse!, writer.inFlightWrites);
+    expect(attachment.attachmentFilename).toBe("download.pdf");
+    attachment.setField("title", "手动标签");
+    expect((await writeNamingPlan(plan, writer.inFlightWrites)).conflict).toBe(true);
+    expect(attachment.getField("title")).toBe("手动标签");
   });
 
   test("repairs a stale filename title even when the filename already matches", async () => {
@@ -267,6 +321,8 @@ describe("ReportItemWriter", () => {
     }, { ...DEFAULT_SETTINGS, renameMode: "template", renameTemplate: "{institution}-{title}-{entity}" },
     { forceOverwrite: true });
     expect(parent._state.fields).toMatchObject({ title: "人工题名", institution: "中信证券", date: "2026/12/25" });
+    expect(parent.getField("seriesTitle")).toBe("晨报");
+    expect(parent.getField("shortTitle")).toBe("晨报 12-25");
     expect(parent._state.creators).toEqual([{ lastName: "原作者" }]);
     expect(result.displayMetadata?.rating).toBeUndefined();
     expect(attachment.attachmentFilename).toBe("中信证券-人工题名-人工标的.pdf");

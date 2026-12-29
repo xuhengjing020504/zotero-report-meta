@@ -13,6 +13,7 @@ export interface ReportMenuCallbacks {
   onRecognizeItems: (items: Zotero.Item[], options?: { forceVlm?: boolean }) => void | Promise<void>;
   onRecognizeItemsWithCategory?: (items: Zotero.Item[], categoryId: string) => void | Promise<void>;
   onApplyNamingRules: (items: Zotero.Item[], replay?: boolean) => void | Promise<void>;
+  onUndoNamingRules: (items: Zotero.Item[]) => void | Promise<void>;
   onToggleLockItems: (items: Zotero.Item[]) => void | Promise<void>;
   onRecognizeCollection: (
     collections: MenuCollectionRef[],
@@ -128,13 +129,18 @@ export class ReportMenuController {
               },
               this.itemAction(
                 "zotero-report-meta-menu-rename-attachments",
-                "Apply Title and PDF Naming Rules Locally",
+                "Preview Title and PDF Naming Rules…",
                 items => this.callbacks.onApplyNamingRules(items),
               ),
               this.itemAction(
                 "zotero-report-meta-menu-replay",
-                "Reapply Local Rules from Extraction History",
+                "Preview Local Rules from Extraction History…",
                 items => this.callbacks.onApplyNamingRules(items, true),
+              ),
+              this.itemAction(
+                "zotero-report-meta-menu-undo-naming",
+                "Undo Last Local Batch in This Library…",
+                items => this.callbacks.onUndoNamingRules(items),
               ),
               this.itemAction(
                 "zotero-report-meta-menu-toggle-lock",

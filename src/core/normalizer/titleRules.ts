@@ -3,17 +3,21 @@ import { normalizeDate, normalizeInstitution } from "./normalizer";
 
 interface TitleRule {
   match: Record<string, string>;
+  aliases?: string[];
+  seriesTitle?: string;
   template: string;
   shortTemplate?: string;
 }
 
-export const DEFAULT_TITLE_RULES_JSON = JSON.stringify([
-  {
-    match: { titleCore: "晨报" },
-    template: "{institution}晨报 {monthDay}",
-    shortTemplate: "晨报 {monthDay}",
-  },
-], null, 2);
+export const DEFAULT_TITLE_RULES_JSON = JSON.stringify(["晨报", "周报", "月报"].map(seriesTitle => {
+  const issue = seriesTitle === "月报" ? "{year}-{month}" : "{monthDay}";
+  return {
+    match: { titleCore: seriesTitle },
+    seriesTitle,
+    template: `{institution}${seriesTitle} ${issue}`,
+    shortTemplate: `${seriesTitle} ${issue}`,
+  };
+}), null, 2);
 
 const PLACEHOLDER = /\{([a-zA-Z0-9_]+)\}/g;
 
@@ -38,7 +42,8 @@ export function parseTitleRules(raw: string): { rules: TitleRule[]; error?: stri
   for (const [index, rule] of parsed.entries()) {
     const invalid = (field: string) => ({ rules: [], error: `#${index + 1} · ${field}` });
     if (!isObject(rule)) return invalid("Expected an object.");
-    const unknown = Object.keys(rule).find(key => !["match", "template", "shortTemplate"].includes(key));
+    const unknown = Object.keys(rule).find(key =>
+      !["match", "template", "shortTemplate", "seriesTitle", "aliases"].includes(key));
     if (unknown !== undefined) return invalid(unknown);
     if (!isObject(rule.match) || !Object.keys(rule.match).length) return invalid("match");
     for (const [key, value] of Object.entries(rule.match)) {
@@ -47,6 +52,10 @@ export function parseTitleRules(raw: string): { rules: TitleRule[]; error?: stri
         return invalid(`match.${key}`);
       }
     }
+    if (rule.aliases !== undefined && (!rule.match.titleCore || !Array.isArray(rule.aliases)
+      || rule.aliases.some(value => typeof value !== "string" || !value.trim()))) return invalid("aliases");
+    if (rule.seriesTitle !== undefined && (typeof rule.seriesTitle !== "string"
+      || !rule.seriesTitle.trim() || /[{}\r\n]/.test(rule.seriesTitle))) return invalid("seriesTitle");
     if (!validateTemplate(rule.template)) return invalid("template");
     if (rule.shortTemplate !== undefined && !validateTemplate(rule.shortTemplate)) {
       return invalid("shortTemplate");
@@ -55,20 +64,28 @@ export function parseTitleRules(raw: string): { rules: TitleRule[]; error?: stri
   return { rules: parsed as TitleRule[] };
 }
 
-// Only strip a known institution and a date matching the issue. Keep topic text intact.
+// Strip at most one date. A different issue date or a topic must survive intact.
+const ISSUE = String.raw`(?:\d{8}|(?:\d{4}[-./年])?\d{1,2}[-./月]\d{1,2}日?|\d{4}[-./年]\d{1,2}月?)`;
+const START_DATE = new RegExp(`^[（(【\\[]?(${ISSUE})[）)】\\]]?[\\s:：-]*`, "u");
+const END_DATE = new RegExp(`[\\s:：-]*[（(【\\[]?(${ISSUE})[）)】\\]]?$`, "u");
+
+function stripIssue(title: string, date: string, monthly: boolean): string {
+  if (!date) return title;
+  const match = START_DATE.exec(title) ?? END_DATE.exec(title);
+  if (!match) return title;
+  const raw = match[1]!;
+  const monthDay = /^(\d{1,2})[-./月](\d{1,2})日?$/.exec(raw);
+  const issue = normalizeDate(monthDay ? `${date.slice(0, 4)}-${monthDay[1]}-${monthDay[2]}` : raw);
+  if (!issue || (issue.length === 7 ? !monthly || issue !== date.slice(0, 7) : issue !== date)) return title;
+  return (title.slice(0, match.index) + title.slice(match.index + match[0].length)).trim();
+}
+
 function matchesTitleCore(
   { title, institution, date }: NamingFields,
   expected: string,
   institutionAliases?: string,
 ): boolean {
-  const stem = title.trim().replace(
-    /[\s（(【[-]*((?:\d{4}[-./年])?\d{1,2}[-./月]\d{1,2})日?[\s）)】\]]*$/u,
-    (suffix, raw: string) => {
-      const parts = raw.replace(/[年月]/g, "-").split(/[-./]/);
-      const full = parts.length === 2 ? [date.slice(0, 4), ...parts] : parts;
-      return date && normalizeDate(full.join("-")) === date ? "" : suffix;
-    },
-  ).trim();
+  const stem = stripIssue(title.trim(), date, expected.endsWith("月报"));
   if (stem === expected) return true;
   if (!institution || !stem.endsWith(expected)) return false;
   const prefix = stem.slice(0, -expected.length).replace(/^[【[]|[\s:：】\]-]+$/gu, "").trim();
@@ -101,22 +118,32 @@ export function applyTitleRules<T extends NamingFields>(
   rules: readonly TitleRule[],
   institutionAliases?: string,
   lockedFields: readonly string[] = [],
+  extractedTitle?: string,
 ): T {
-  if (!meta.title || !rules.length) return meta;
+  // A manually protected title is still used in output templates. Identify the
+  // series and issue from the original evidence when recognition provides it.
+  const evidence = extractedTitle && lockedFields.includes("title")
+    ? { ...meta, title: extractedTitle } : meta;
+  if (!evidence.title || !rules.length) return meta;
   const tokens = namingTokens(meta);
   for (const rule of rules) {
     const matches = Object.entries(rule.match).every(([key, value]) => {
-      if (key === "titleContains") return meta.title.includes(value.trim());
-      if (key === "titleCore") return matchesTitleCore(meta, value.trim(), institutionAliases);
+      if (key === "title") return evidence.title.trim() === value.trim();
+      if (key === "titleContains") return evidence.title.includes(value.trim());
+      if (key === "titleCore") return [value, ...(rule.aliases ?? [])].some(name =>
+        matchesTitleCore(evidence, name.trim(), institutionAliases));
       return tokens.get(key) === value.trim();
     });
     if (!matches) continue;
-    const title = lockedFields.includes("title") ? meta.title : render(rule.template, tokens, "title");
+    const series = rule.seriesTitle && !lockedFields.includes("seriesTitle")
+      ? { ...meta, seriesTitle: rule.seriesTitle.trim() } : meta;
+    const values = series === meta ? tokens : namingTokens(series);
+    const title = lockedFields.includes("title") ? meta.title : render(rule.template, values, "title");
     if (title === undefined) continue;
-    if (!rule.shortTemplate || lockedFields.includes("shortTitle")) return { ...meta, title };
-    const shortTitle = render(rule.shortTemplate, tokens, "shortTitle");
+    if (!rule.shortTemplate || lockedFields.includes("shortTitle")) return { ...series, title };
+    const shortTitle = render(rule.shortTemplate, values, "shortTitle");
     if (!shortTitle) continue;
-    return { ...meta, title, shortTitle: Array.from(shortTitle).slice(0, 30).join("") };
+    return { ...series, title, shortTitle: Array.from(shortTitle).slice(0, 30).join("") };
   }
   return meta;
 }

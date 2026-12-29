@@ -1,4 +1,5 @@
 import type { QueueProgress } from "../../core/types";
+import type { NamingAction } from "../namingBatch";
 
 export interface ProgressCallbacks {
   onPauseToggle?: () => boolean;
@@ -152,15 +153,16 @@ export class ProgressController {
     session.window.startCloseTimer(COMPLETE_CLOSE_MS, true);
   }
 
-  showNamingSummary(counts: { changed: number; unchanged: number; failed: number }, unavailable?: number): void {
+  showNamingSummary(
+    counts: { changed: number; unchanged: number; failed: number; skipped: number }, action: NamingAction,
+  ): void {
     if (this.session && !this.session.finished) return;
     const summary = this.message("naming-summary",
-      `Updated ${counts.changed}, unchanged ${counts.unchanged}, failed ${counts.failed}`, counts);
+      `Updated ${counts.changed}, unchanged ${counts.unchanged}, skipped ${counts.skipped}, failed ${counts.failed}`, counts);
+    const empty = action === "undo" && Object.values(counts).every(value => !value);
     this.start(
-      unavailable === undefined ? this.message("naming", "Report and PDF naming")
-        : this.message("replay", "Reapply local rules"),
-      unavailable ? summary + " · " + this.message("replay-skip",
-        `Skipped ${unavailable} locked items or items without matching history`, { unavailable }) : summary,
+      this.message(action, action === "undo" ? "Undo local changes" : "Report and PDF naming"),
+      empty ? this.message("undo-empty", "No local batch to undo in this library during this session.") : summary,
     );
     if (!this.session) return;
     this.session.finished = true;

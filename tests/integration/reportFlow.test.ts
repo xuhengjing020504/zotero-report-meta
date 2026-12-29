@@ -8,6 +8,7 @@ import { InMemoryReportMemoryRepository } from "../../src/core/memory/inMemoryRe
 import { parseExtraReportFields } from "../../src/core/schema/extraCodec";
 import type { FetchLike, PdfPageImage, PluginSettings, ReportCategory } from "../../src/core/types";
 import { ReportItemWriter } from "../../src/zotero/itemWriter";
+import type { NamingReview } from "../../src/zotero/namingBatch";
 import { RecognitionController } from "../../src/zotero/recognitionController";
 import { computeSha256Hex, extractAttachmentPdfData } from "../../src/zotero/pdfExtractor";
 import { MemoryMirrorWriter } from "../../src/zotero/storage/memoryMirrorFs";
@@ -77,6 +78,7 @@ function createMockItem(init: Partial<MockItemState> & { id: number; key?: strin
     get itemType() {
       return state.itemType;
     },
+    clone: () => createMockItem({ ...state, id: 0, key: "" }),
     get parentItemID() {
       return state.parentItemID;
     },
@@ -437,6 +439,7 @@ describe("Zotero Report Meta end-to-end integration flow", () => {
     const extractPdfData = vi.fn(async () => file);
     const controller = new RecognitionController({
       getSettings: () => settings, itemWriter: env.itemWriter, memoryRepo, progress, fetchImpl, extractPdfData,
+      reviewNaming: async review => review.plans,
       getItemById: async id => env.items.get(id) ?? false, logError: env.host.logError,
     });
     return { controller, env, attachment, settings, response, fetchImpl, progress, memoryRepo, file, extractPdfData };
@@ -509,13 +512,90 @@ describe("Zotero Report Meta end-to-end integration flow", () => {
     settings.customInstitutionAliasesJson = "{}";
     await replay();
     expect(parent.getField("institution")).toBe("中信研究");
-    expect(progress.showNamingSummary).toHaveBeenLastCalledWith({ changed: 0, unchanged: 0, failed: 0 }, 1);
+    expect(progress.showNamingSummary).toHaveBeenLastCalledWith({
+      changed: 0, unchanged: 0, failed: 0, skipped: 1,
+    }, "replay");
     await env.itemWriter.toggleLock(parent);
     await replay();
     await controller.recognizeItems([attachment]);
-    expect(extractPdfData).toHaveBeenCalledTimes(4);
+    expect(extractPdfData).toHaveBeenCalledTimes(5);
     expect(fetchImpl).toHaveBeenCalledTimes(1);
     expect(await memoryRepo.getRecentExtractions()).toHaveLength(2);
+  });
+
+  test("previews before writes, accepts a subset and only undoes unchanged rows in the same library", async () => {
+    const env = createIntegrationHost();
+    const progress = createMockProgress();
+    const items = [10, 20, 30].map(id => {
+      const parent = createMockItem({ id, fields: {
+        title: "周报", date: "2026-12-25", institution: "中信证券", extra: "Report-Category: sellside_cn",
+      } });
+      env.items.set(id, parent);
+      return createMockItem({
+        id: id + 1, parentItemID: id, isAttachment: true, isPDF: true, attachmentFilename: `${id}.pdf`,
+      });
+    });
+    const reviewNaming = vi.fn(async (review: NamingReview) => review.plans);
+    const controller = new RecognitionController({
+      getSettings: () => ({ ...DEFAULT_SETTINGS, renameMode: "off" }), itemWriter: env.itemWriter,
+      progress, reviewNaming,
+    });
+    const signal = new AbortController().signal;
+    reviewNaming.mockResolvedValueOnce([]);
+    await controller.applyNamingRules(items, signal);
+    expect(reviewNaming.mock.calls[0]?.[0].plans).toHaveLength(3);
+    for (const parent of env.items.values()) expect(parent.saveTx).not.toHaveBeenCalled();
+    reviewNaming.mockImplementationOnce(async review => review.plans.slice(0, 2));
+    await controller.applyNamingRules(items, signal);
+    expect(env.items.get(10)?.getField("title")).toBe("中信证券周报 12-25");
+    expect(env.items.get(20)?.getField("seriesTitle")).toBe("周报");
+    expect(env.items.get(30)?.saveTx).not.toHaveBeenCalled();
+    await controller.undoNamingRules([createMockItem({ id: 8, libraryID: 2 })], signal);
+    expect(reviewNaming).toHaveBeenCalledTimes(2);
+    env.items.get(20)?.setField("title", "人工修订");
+    reviewNaming.mockResolvedValueOnce([]);
+    await controller.undoNamingRules(items, signal);
+    expect(reviewNaming.mock.calls[2]?.[0]).toMatchObject({ action: "undo", skipped: 1 });
+    expect(env.items.get(10)?.getField("title")).toBe("中信证券周报 12-25");
+    await controller.undoNamingRules(items, signal);
+    expect(env.items.get(10)?.getField("title")).toBe("周报");
+    expect(env.items.get(20)?.getField("title")).toBe("人工修订");
+    expect(env.items.get(30)?.saveTx).not.toHaveBeenCalled();
+    reviewNaming.mockImplementationOnce(async review => {
+      env.items.get(10)?.setField("extra", "Report-Category: sellside_cn\nReport-Status: locked");
+      return review.plans;
+    });
+    await controller.applyNamingRules([items[0]!], signal);
+    expect(env.items.get(10)?.getField("title")).toBe("周报");
+    expect(progress.showNamingSummary).toHaveBeenLastCalledWith(expect.objectContaining({ skipped: 1 }), "naming");
+  });
+
+  test("rechecks PDF content after preview and reverses the saved Extra and tags on replay", async () => {
+    const { controller, env, attachment, settings, file, fetchImpl, memoryRepo, extractPdfData } = cacheFixture();
+    const signal = new AbortController().signal;
+    await controller.recognizeItems([attachment]);
+    const parent = env.items.get(attachment.parentItemID as number)!;
+    parent.setField("extra", parent.getField("extra") + "\nReport-External: 保留\n自定义笔记");
+    const before = { extra: parent.getField("extra"), tags: parent.getTags() };
+    settings.customSectorAliasesJson = '{"Old Sector":"新行业"}';
+    const abortReplay = new RecognitionController({
+      getSettings: () => settings, itemWriter: env.itemWriter, memoryRepo,
+      getItemById: async id => env.items.get(id) ?? false, extractPdfData,
+      reviewNaming: async review => {
+        file.fileHash = "b".repeat(64);
+        return review.plans;
+      },
+    });
+    await abortReplay.applyNamingRules([attachment], signal, true);
+    expect(parent.getField("extra")).toBe(before.extra);
+    file.fileHash = "a".repeat(64);
+    await controller.applyNamingRules([attachment], signal, true);
+    expect(parent.getField("extra")).toContain("新行业");
+    expect(parent.getField("extra")).toContain("Report-External: 保留\n自定义笔记");
+    await controller.undoNamingRules([attachment], signal);
+    expect(parent.getField("extra")).toBe(before.extra);
+    expect(parent.getTags()).toEqual(before.tags);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
   test("needs-review results, invalid history and forced categories never block a new request", async () => {
@@ -541,7 +621,7 @@ describe("Zotero Report Meta end-to-end integration flow", () => {
     });
     env.items.set(500, attachment);
     const nativeName = vi.fn((parent: Zotero.Item) => {
-      expect(attachment.parentItemID).toBe(parent.id);
+      if (parent.id) expect(attachment.parentItemID).toBe(parent.id);
       return `2026 - ${parent.getField("title")}`;
     });
     vi.stubGlobal("Zotero", { Attachments: {
@@ -559,6 +639,7 @@ describe("Zotero Report Meta end-to-end integration flow", () => {
     const addon = createAddonRuntime({
       host: env.host, itemWriter: env.itemWriter, memoryRepo, progress,
       fetchImpl, extractPdfData,
+      reviewNaming: async review => review.plans,
     });
     await addon.onStartup({
       id: "zotero-report-meta@zotero.local", version: "0.1.2", rootURI: "chrome://zotero-report-meta/",
@@ -592,7 +673,9 @@ describe("Zotero Report Meta end-to-end integration flow", () => {
     expect(nativeName).toHaveBeenCalledTimes(2);
     expect(fetchImpl).toHaveBeenCalledTimes(1);
     expect(extractPdfData).toHaveBeenCalledTimes(1);
-    expect(progress.showNamingSummary).toHaveBeenCalledWith({ changed: 1, unchanged: 0, failed: 0 });
+    expect(progress.showNamingSummary).toHaveBeenCalledWith({
+      changed: 1, unchanged: 0, failed: 0, skipped: 0,
+    }, "naming");
     await addon.onShutdown();
   });
 

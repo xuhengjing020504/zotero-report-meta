@@ -1,13 +1,15 @@
 import { buildReportTags, MANAGED_TAG_PREFIXES, normalizeDate } from "../core/normalizer/normalizer";
 import type { NamingFields } from "../core/normalizer/namingFields";
 import { applyTitleRules, parseTitleRules } from "../core/normalizer/titleRules";
-import { isPrimaryPdf, namePrimaryPdf } from "./attachmentNaming";
+import { isPrimaryPdf, namePrimaryPdf, planPdfNaming } from "./attachmentNaming";
+import { hasChanges, NAMING_FIELDS, namingState, writeNamingPlan, type NamingPlan } from "./namingBatch";
 import { NATIVE_LOCK_FIELDS, preserveExtraFields } from "../core/schema/fieldLocks";
 import {
   isLockedInExtra,
   mergeExtraReportFields,
   parseExtraReportFields,
   reportMetadataToExtraFields,
+  updateNormalizedExtra,
 } from "../core/schema/extraCodec";
 import {
   findCategoryTemplate,
@@ -86,11 +88,11 @@ function isManagedTag(tagName: string): boolean {
   return MANAGED_TAG_PREFIXES.some(prefix => tagName.startsWith(prefix));
 }
 
-function syncItemTags(
+function plannedTags(
   item: Zotero.Item,
   nextManagedTags: string[],
   options: { preserveNonStatusManaged?: boolean } = {},
-): boolean {
+): Array<{ tag: string; type: number }> {
   const existing = item.getTags?.() ?? [];
   const preserved: Array<{ tag: string; type: number }> = [];
   const seen = new Set<string>();
@@ -112,11 +114,11 @@ function syncItemTags(
     seen.add(tagName);
   }
 
-  if (existing.length === preserved.length && existing.every((entry, i) =>
-    entry.tag === preserved[i]?.tag && (entry.type ?? 0) === preserved[i]?.type,
-  )) return false;
-  item.setTags(preserved);
-  return true;
+  return preserved;
+}
+
+function syncItemTags(...args: Parameters<typeof plannedTags>): void {
+  args[0].setTags(plannedTags(...args));
 }
 
 function withProtectedValues(
@@ -126,7 +128,8 @@ function withProtectedValues(
   settings: PluginSettings,
 ): ReportMetadata {
   const locks = existing.lockedFields ?? [];
-  const meta = preserveExtraFields(result.normalizedMetadata ?? result.metadata!, existing);
+  const normalized = result.normalizedMetadata ?? result.metadata!;
+  const meta = preserveExtraFields(normalized, existing);
   for (const field of NATIVE_LOCK_FIELDS) {
     if (!locks.includes(field) || field === "authors") continue;
     const value = item.getField(field) || "";
@@ -139,7 +142,7 @@ function withProtectedValues(
   }
   if (!settings.autoExtractAbstract) meta.abstractNote = item.getField("abstractNote") || "";
   return applyTitleRules(meta, parseTitleRules(settings.titleRulesJson).rules,
-    settings.customInstitutionAliasesJson, locks);
+    settings.customInstitutionAliasesJson, locks, normalized.title);
 }
 
 function safeSetField(item: Zotero.Item, field: string, value: string): void {
@@ -289,23 +292,36 @@ export class ReportItemWriter {
     settings: PluginSettings,
     replay?: ReportMetadata,
   ): Promise<boolean> {
-    if (!attachment.parentItemID) return false;
+    const plan = await this.planSavedNamingRules(attachment, settings, replay);
+    if (!plan || !hasChanges(plan)) return false;
+    const result = await writeNamingPlan(plan, this.inFlightWrites);
+    if (result.error) throw result.error;
+    return Boolean(result.inverse);
+  }
+
+  async planSavedNamingRules(
+    attachment: Zotero.Item,
+    settings: PluginSettings,
+    replay?: ReportMetadata,
+  ): Promise<NamingPlan | undefined> {
+    if (!attachment.parentItemID || attachment.deleted || attachment.isEditable?.() === false) return;
     const parent = await this.getItemById(attachment.parentItemID);
-    if (!parent || parent.deleted) return false;
-    const extra = parseExtraReportFields(parent.getField("extra") || "");
-    if (!extra.category || extra.status === "locked" || extra.status === "failed") return false;
-    if (!await isPrimaryPdf(parent, attachment)) return false;
+    if (!parent || parent.deleted || parent.isEditable?.() === false) return;
+    if (!await isPrimaryPdf(parent, attachment)) return;
+    const before = namingState(parent, attachment);
+    const extra = parseExtraReportFields(before.extra);
+    if (!extra.category || extra.status === "locked" || extra.status === "failed") return;
     const { rules, error } = parseTitleRules(settings.titleRulesJson);
     if (error) throw new Error(`Invalid title rules: ${error}`);
     const fields: NamingFields = {
       ...extra,
       category: extra.category,
       subtype: extra.subtype ?? "",
-      title: parent.getField("title") || "",
-      shortTitle: parent.getField("shortTitle") || "",
-      institution: parent.getField("institution") || "",
+      title: before.title,
+      shortTitle: before.shortTitle,
+      institution: before.institution,
       date: normalizeDate(parent.getField("date") || ""),
-      seriesTitle: parent.getField("seriesTitle") || "",
+      seriesTitle: before.seriesTitle,
       reportNumber: parent.getField("reportNumber") || "",
     };
     const locks = extra.lockedFields ?? [];
@@ -318,36 +334,39 @@ export class ReportItemWriter {
         if (!locks.includes(key) && value) source[key] = value;
       }
     }
-    const next = applyTitleRules(source, rules, settings.customInstitutionAliasesJson, locks);
-    this.inFlightWrites.add(parent.id);
-    this.inFlightWrites.add(attachment.id);
-    try {
-      let changed = false;
-      for (const key of ["title", "shortTitle", "institution"] as const) {
-        if (next[key] === fields[key]) continue;
-        safeSetField(parent, key, next[key]);
-        changed = true;
-      }
-      if (next.sector !== fields.sector || next.rating !== fields.rating) {
-        parent.setField("extra", mergeExtraReportFields(parent.getField("extra"), {
-          ...extra, sector: next.sector, rating: next.rating,
-        }));
-        changed = true;
-      }
-      if (replay && settings.autoTaggingEnabled) {
-        const { managedTags, statusTags } = buildReportTags({
-          ...next, status: extra.status ?? replay.status,
-        }, resolveCategoryTemplates(settings.customCategoryTemplatesJson));
-        changed = syncItemTags(parent, [...managedTags, ...statusTags]) || changed;
-      }
-      if (changed) await parent.saveTx({ notifierData: { skipRenameFile: true } });
-      const attachmentTitle = attachment.getField("title");
-      const renamed = await namePrimaryPdf(parent, attachment, next, settings, this.getPreviousFilename);
-      return changed || Boolean(renamed) || attachment.getField("title") !== attachmentTitle;
-    } finally {
-      this.inFlightWrites.delete(parent.id);
-      this.inFlightWrites.delete(attachment.id);
+    const next = applyTitleRules(source, rules, settings.customInstitutionAliasesJson, locks, replay?.title);
+    const after = { ...before, title: next.title, shortTitle: next.shortTitle,
+      institution: next.institution, seriesTitle: next.seriesTitle ?? "" };
+    if (next.sector !== fields.sector || next.rating !== fields.rating) {
+      after.extra = updateNormalizedExtra(before.extra, next);
     }
+    if (replay && settings.autoTaggingEnabled) {
+      const { managedTags, statusTags } = buildReportTags({
+        ...next, status: extra.status ?? replay.status,
+      }, resolveCategoryTemplates(settings.customCategoryTemplatesJson));
+      after.tags = plannedTags(parent, [...managedTags, ...statusTags]);
+    }
+
+    // Zotero's filename generator requires an actual Item. Never mutate a live item for a preview.
+    const preview = parent.clone(parent.libraryID);
+    for (const key of NAMING_FIELDS) {
+      if (before[key] === after[key]) continue;
+      safeSetField(preview, key, after[key]);
+      after[key] = preview.getField(key) || "";
+    }
+    const lookup = this.getPreviousFilename;
+    const pdf = await planPdfNaming(preview, attachment, next, settings, lookup && (() => lookup(parent.key)));
+    if (pdf) {
+      after.filename = pdf.target;
+      if (pdf.autoTitle) {
+        const files = (parent as Zotero.Item & {
+          getFileAttachmentsWithContentType?(type: string): Zotero.Item[];
+        }).getFileAttachmentsWithContentType?.(attachment.attachmentContentType);
+        after.attachmentTitle = files?.some(file => file.id !== attachment.id)
+          ? pdf.target.replace(/\.[^.]+$/, "") : "PDF";
+      }
+    }
+    return { parent, attachment, before, after, pdf, fingerprint: replay ? extra.fileHash : undefined };
   }
 
   async toggleLock(item: Zotero.Item): Promise<boolean> {

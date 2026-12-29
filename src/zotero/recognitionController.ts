@@ -25,6 +25,8 @@ import type {
   TemplateVersionRecord,
 } from "../core/types";
 import { ReportItemWriter } from "./itemWriter";
+import { hasChanges, isCurrent, writeNamingPlan, type NamingAction, type NamingPlan, type ReviewNaming } from "./namingBatch";
+import { showNamingPreview } from "./ui/namingPreview";
 import { recognitionCacheKey } from "./recognitionCache";
 import { replayExtraction } from "../core/pipeline/extraction";
 import { extractAttachmentPdfData } from "./pdfExtractor";
@@ -36,6 +38,7 @@ import { ProgressController } from "./ui/progress";
 export interface RecognitionControllerDeps {
   getSettings: () => PluginSettings;
   itemWriter?: ReportItemWriter;
+  reviewNaming?: ReviewNaming;
   progress?: ProgressController;
   memoryRepo?: MemoryRepository;
   mirrorWriter?: MemoryMirrorWriter;
@@ -87,10 +90,14 @@ export class RecognitionController {
   private activeQueue?: RecognitionQueue;
   private activeAbort?: AbortController;
   private activePromises = new Set<Promise<void>>();
+  private readonly reviewNaming: ReviewNaming;
+  private readonly lastBatch = new Map<number, NamingPlan[]>();
+  private namingActive = false;
 
   constructor(deps: RecognitionControllerDeps) {
     this.getSettings = deps.getSettings;
     this.itemWriter = deps.itemWriter ?? new ReportItemWriter();
+    this.reviewNaming = deps.reviewNaming ?? showNamingPreview;
     this.progress = deps.progress ?? new ProgressController();
     this.memoryRepo = deps.memoryRepo;
     this.mirrorWriter = deps.mirrorWriter;
@@ -142,33 +149,107 @@ export class RecognitionController {
   }
 
   applyNamingRules(items: Zotero.Item[], signal: AbortSignal, replay = false): Promise<void> {
-    return this.trackWork(this.applyNamingBatch(items, signal, replay));
+    return this.runLocalBatch(items, signal, replay ? "replay" : "naming");
   }
 
-  private async applyNamingBatch(items: Zotero.Item[], signal: AbortSignal, replay: boolean): Promise<void> {
+  undoNamingRules(items: Zotero.Item[], signal: AbortSignal): Promise<void> {
+    return this.runLocalBatch(items, signal, "undo");
+  }
+
+  private async runLocalBatch(items: Zotero.Item[], signal: AbortSignal, action: NamingAction): Promise<void> {
+    if (signal.aborted || this.namingActive || !items.length) return;
+    this.namingActive = true;
+    try {
+      await this.trackWork(this.applyNamingBatch(items, signal, action));
+    } finally {
+      this.namingActive = false;
+    }
+  }
+
+  private async applyNamingBatch(items: Zotero.Item[], signal: AbortSignal, action: NamingAction): Promise<void> {
     const settings = this.getSettings();
-    const counts = { changed: 0, unchanged: 0, failed: 0 };
-    let unavailable = 0;
-    for (const attachment of await this.resolvePdfAttachments(items)) {
-      if (signal.aborted) return;
-      try {
-        const source = replay ? await this.loadReplaySource(attachment, settings) : undefined;
-        if (replay && !source) {
-          unavailable++;
-          continue;
-        }
+    const counts = { changed: 0, unchanged: 0, failed: 0, skipped: 0 };
+    const plans: NamingPlan[] = [];
+    const library = items[0]!.libraryID;
+    const history = this.lastBatch.get(library) ?? [];
+    const failure = (error: unknown) => {
+      counts.failed++;
+      this.logError(error instanceof Error ? error : new Error(String(error)));
+    };
+    if (action === "undo") {
+      for (const entry of history) {
         if (signal.aborted) return;
-        const changed = await this.itemWriter.applySavedNamingRules(attachment, settings, source);
-        if (changed) counts.changed++;
-        else counts.unchanged++;
-      } catch (error) {
-        counts.failed++;
-        this.logError(error instanceof Error ? error : new Error(String(error)));
+        try {
+          if (await isCurrent(entry)) plans.push(entry);
+          else counts.skipped++;
+        } catch (error) {
+          failure(error);
+        }
+      }
+    } else {
+      for (const attachment of await this.resolvePdfAttachments(items)) {
+        if (signal.aborted) return;
+        try {
+          const source = action === "replay" ? await this.loadReplaySource(attachment, settings) : undefined;
+          if (action === "replay" && !source) {
+            counts.skipped++;
+            continue;
+          }
+          const plan = await this.itemWriter.planSavedNamingRules(attachment, settings, source);
+          if (!plan) counts.skipped++;
+          else if (hasChanges(plan)) plans.push(plan);
+          else counts.unchanged++;
+        } catch (error) {
+          failure(error);
+        }
       }
     }
     if (signal.aborted) return;
-    if (replay) this.progress.showNamingSummary(counts, unavailable);
-    else this.progress.showNamingSummary(counts);
+    if (!plans.length) {
+      this.progress.showNamingSummary(counts, action);
+      return;
+    }
+    const selected = new Set(await this.reviewNaming({ action, plans, ...counts }, signal));
+    if (signal.aborted || !selected.size) return;
+    const started = new Set<number>();
+    for (const plan of plans) {
+      if (signal.aborted) return;
+      if (!selected.has(plan)) continue;
+      try {
+        // The PDF can be replaced while the review window is open.
+        if (plan.fingerprint) {
+          const { fileHash } = await this.extractPdfData(plan.attachment, { fingerprintOnly: true });
+          if (fileHash !== plan.fingerprint) {
+            counts.skipped++;
+            continue;
+          }
+        }
+        if (signal.aborted) return;
+        const { inverse, conflict, error } = await writeNamingPlan(plan, this.itemWriter.inFlightWrites);
+        if (conflict) {
+          counts.skipped++;
+          continue;
+        }
+        if (action === "undo") {
+          const i = history.indexOf(plan);
+          if (inverse) history[i] = inverse; // Keep any remaining changes retryable.
+          else history.splice(i, 1);
+        } else if (inverse) {
+          const id = plan.parent.libraryID;
+          if (!started.has(id)) {
+            this.lastBatch.set(id, []);
+            started.add(id);
+          }
+          this.lastBatch.get(id)!.push(inverse);
+        }
+        if (error) failure(error);
+        else if (inverse || action === "undo") counts.changed++;
+        else counts.unchanged++;
+      } catch (error) {
+        failure(error);
+      }
+    }
+    if (!signal.aborted) this.progress.showNamingSummary(counts, action);
   }
 
   private async loadReplaySource(
